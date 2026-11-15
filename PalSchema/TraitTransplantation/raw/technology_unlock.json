@@ -1,0 +1,11 @@
+{
+  "DT_TechnologyRecipeUnlock": {
+    "OperatingTable": {
+      "UnlockBuildObjects": {
+        "Items": [
+          "MOD_TraitTransplantation_Table"
+        ]
+      }
+    }
+  }
+}

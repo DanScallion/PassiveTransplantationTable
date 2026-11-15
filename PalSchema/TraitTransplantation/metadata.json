@@ -1,0 +1,8 @@
+{
+  "name": "Trait Transplantation Table",
+  "authors": [
+    "DanScallion"
+  ],
+  "description": "A base building that swaps the full trait list between two Pals of the same species. Stage 1: building and technology entry only.",
+  "version": "0.1.0"
+}

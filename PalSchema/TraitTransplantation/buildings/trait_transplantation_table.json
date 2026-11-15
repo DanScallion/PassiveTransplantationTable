@@ -1,0 +1,39 @@
+{
+  "MOD_TraitTransplantation_Table": {
+    "Name": "Trait Transplantation Table™",
+    "Description": "Ever had a Pal that's been with you since the very beginning? Your absolute favourite, but unfortunately cursed with terrible traits?\nGot another Pal of the same species with the perfect traits? Fret not!\n\nIntroducing the Trait Transplantation Table™! Simply strap both Pals in, surgically extract the desirable traits from the donor, and transplant them into your beloved companion!\n\nMedical Disclaimer: Side effects may include mild confusion, personality changes, existential dread, and occasional identity crises. Rest assured, medical studies confirm that your favourite Pal will remain MOSTLY the same Pal.\n\n- Dr. Dan Quackenstein \"Proud Owner of a Medical-Looking Certificate\"",
+    "BlueprintClassName": "BP_BuildObject_OperatingTable",
+    "BlueprintClassSoft": "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_OperatingTable.BP_BuildObject_OperatingTable_C",
+    "IconTexture": "/Game/Pal/Texture/BuildObject/PNG/T_icon_buildObject_OperatingTable.T_icon_buildObject_OperatingTable",
+    "Hp": 3000,
+    "Defense": 10,
+    "Hp_PVP": 3000,
+    "Defense_PVP": 37,
+    "MaterialType": "None",
+    "MaterialSubType": "Iron",
+    "bBelongToBaseCamp": true,
+    "DeteriorationDamage": 0,
+    "ExtinguishBurnWorkAmount": 0,
+    "bShowHPGauge": true,
+    "BuildingData": {
+      "TypeA": "Pal",
+      "TypeB": "Pal_Modify",
+      "TypeUIDisplay": "PalOther",
+      "SortId": 999,
+      "Rank": 1,
+      "RequiredBuildWorkAmount": 3000,
+      "AssetValue": 1,
+      "Material1_Id": "StealIngot",
+      "Material1_Count": 30,
+      "Material2_Id": "Cloth2",
+      "Material2_Count": 20,
+      "Material3_Id": "Corrosive_Solvent",
+      "Material3_Count": 10,
+      "Material4_Id": "None",
+      "Material4_Count": 0,
+      "bInstallAtReticle": false,
+      "InstallNeighborThreshold": 0,
+      "bIsPaintable": false
+    }
+  }
+}
