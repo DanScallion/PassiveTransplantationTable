@@ -1,0 +1,417 @@
+local config = require("config")
+
+local VERSION = "0.2.0"
+local TAG = "[TraitTransplantation] "
+
+local controller = nil
+local armed = nil
+local probe = nil
+
+local function log(message)
+    print(TAG .. tostring(message) .. "\n")
+end
+
+local function valid(object)
+    if object == nil then return false end
+    local ok, result = pcall(function() return object:IsValid() end)
+    return ok and result == true
+end
+
+local function address(object)
+    local ok, value = pcall(function() return object:GetAddress() end)
+    if ok then return value end
+    return nil
+end
+
+local function toString(value)
+    if value == nil then return nil end
+    local ok, text = pcall(function() return value:ToString() end)
+    if ok and type(text) == "string" then return text end
+    if type(value) == "string" then return value end
+    return nil
+end
+
+local function now()
+    return os.time()
+end
+
+local function localController()
+    if valid(controller) then return controller end
+    local ok, all = pcall(FindAllOf, "PalPlayerController")
+    if not ok or all == nil then return nil end
+    for _, candidate in ipairs(all) do
+        local isLocal = false
+        pcall(function() isLocal = candidate:IsLocalController() end)
+        if valid(candidate) and isLocal then
+            controller = candidate
+            return candidate
+        end
+    end
+    return nil
+end
+
+local function tell(message)
+    log(message)
+    if not config.CHAT_MESSAGES then return end
+    local pc = localController()
+    if not valid(pc) then return end
+    local utility = StaticFindObject("/Script/Pal.Default__PalUtility")
+    if not valid(utility) then return end
+    local ok, err = pcall(function()
+        local uid = utility:GetLocalPlayerUID(pc)
+        utility:SendSystemToPlayerChat(pc, message, { uid })
+    end)
+    if not ok then log("chat message failed: " .. tostring(err)) end
+end
+
+local function functionSignature(path)
+    local fn = StaticFindObject(path)
+    if not valid(fn) then return nil end
+    local params = {}
+    pcall(function()
+        fn:ForEachProperty(function(property)
+            local name = toString(property:GetFName()) or "?"
+            local class = toString(property:GetClass():GetFName()) or "?"
+            table.insert(params, { name = name, class = class })
+        end)
+    end)
+    return params
+end
+
+local function describe(params)
+    if params == nil then return "missing" end
+    local parts = {}
+    for _, p in ipairs(params) do table.insert(parts, p.name .. ":" .. p.class) end
+    return "(" .. table.concat(parts, ", ") .. ")"
+end
+
+local function inputs(params)
+    local list = {}
+    for _, p in ipairs(params or {}) do
+        if p.name ~= "ReturnValue" then table.insert(list, p) end
+    end
+    return list
+end
+
+local function allNames(list)
+    for _, p in ipairs(list) do
+        if p.class ~= "NameProperty" then return false end
+    end
+    return true
+end
+
+local PROBE_TARGETS = {
+    "/Script/Pal.PalIndividualCharacterParameter:AddPassiveSkill",
+    "/Script/Pal.PalIndividualCharacterParameter:RemovePassiveSkill",
+    "/Script/Pal.PalIndividualCharacterParameter:RemovePassiveSkills",
+    "/Script/Pal.PalIndividualCharacterParameter:ClearAllPassiveSkills",
+    "/Script/Pal.PalIndividualCharacterParameter:ChangePassiveSkill",
+    "/Script/Pal.PalIndividualCharacterParameter:UpdatePassiveSkill",
+    "/Script/Pal.PalIndividualCharacterParameter:GetPassiveSkillList",
+    "/Script/Pal.PalIndividualCharacterParameter:GetCharacterID",
+    "/Script/Pal.PalPassiveSkillComponent:ClearAllPassiveSkills",
+    "/Script/Pal.PalPassiveSkillComponent:UpdatePassiveSkill",
+    "/Script/Pal.PalOtomoHolderComponentBase:GetOtomoIndividualCharacterSlot",
+    "/Script/Pal.PalMapObjectConcreteModelBase:OnTriggerInteract",
+}
+
+local function runProbe()
+    if probe ~= nil then return probe end
+    probe = { signatures = {} }
+    for _, path in ipairs(PROBE_TARGETS) do
+        local params = functionSignature(path)
+        probe.signatures[path] = params
+        if config.PROBE_LOG then log("probe " .. path .. " " .. describe(params)) end
+    end
+    local add = inputs(probe.signatures["/Script/Pal.PalIndividualCharacterParameter:AddPassiveSkill"])
+    local remove = inputs(probe.signatures["/Script/Pal.PalIndividualCharacterParameter:RemovePassiveSkill"])
+    probe.addArgs = (#add >= 1 and #add <= 2 and allNames(add)) and #add or nil
+    probe.removeArgs = (#remove == 1 and allNames(remove)) and 1 or nil
+    log("probe result: AddPassiveSkill args=" .. tostring(probe.addArgs)
+        .. " RemovePassiveSkill args=" .. tostring(probe.removeArgs))
+    return probe
+end
+
+local function readPassives(parameter)
+    local ok, array = pcall(function() return parameter:GetPassiveSkillList() end)
+    if not ok or array == nil then
+        ok, array = pcall(function() return parameter.SaveParameter.PassiveSkillList end)
+    end
+    if not ok or array == nil then return nil end
+    local list = {}
+    local iterated = pcall(function()
+        array:ForEach(function(_, element)
+            local okGet, value = pcall(function() return element:get() end)
+            local name = toString(okGet and value or element)
+            if name and name ~= "" and name ~= "None" then table.insert(list, name) end
+        end)
+    end)
+    if not iterated then return nil end
+    return list
+end
+
+local function sameList(a, b)
+    if a == nil or b == nil or #a ~= #b then return false end
+    local counts = {}
+    for _, v in ipairs(a) do counts[v] = (counts[v] or 0) + 1 end
+    for _, v in ipairs(b) do
+        if not counts[v] or counts[v] == 0 then return false end
+        counts[v] = counts[v] - 1
+    end
+    return true
+end
+
+local function speciesKey(characterId)
+    local id = characterId or ""
+    for _, prefix in ipairs(config.SPECIES_PREFIXES_IGNORED) do
+        if string.sub(string.upper(id), 1, #prefix) == string.upper(prefix) then
+            id = string.sub(id, #prefix + 1)
+        end
+    end
+    return string.lower(id)
+end
+
+local function guidKey(guid)
+    local ok, key = pcall(function()
+        return string.format("%08x-%08x-%08x-%08x", guid.A & 0xffffffff, guid.B & 0xffffffff,
+            guid.C & 0xffffffff, guid.D & 0xffffffff)
+    end)
+    if ok then return key end
+    return nil
+end
+
+local function partyHolder(pc)
+    local pcAddress = address(pc)
+    local pawnAddress = nil
+    pcall(function() pawnAddress = address(pc.Pawn) end)
+    for _, className in ipairs({ "PalOtomoHolderComponentBase", "PalOtomoHolderComponent" }) do
+        local ok, found = pcall(FindAllOf, className)
+        if ok and found then
+            for _, holder in ipairs(found) do
+                if valid(holder) then
+                    local owner = nil
+                    pcall(function() owner = holder:GetOwner() end)
+                    local ownerAddress = valid(owner) and address(owner) or nil
+                    if ownerAddress ~= nil and (ownerAddress == pcAddress or ownerAddress == pawnAddress) then
+                        return holder
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function readPal(holder, index)
+    local pal = { slot = index }
+    local ok = pcall(function()
+        local slot = holder:GetOtomoIndividualCharacterSlot(index)
+        if not valid(slot) then return end
+        local handle = slot:GetHandle()
+        if not valid(handle) then return end
+        local parameter = handle:TryGetIndividualParameter()
+        if not valid(parameter) then return end
+        pal.handle = handle
+        pal.parameter = parameter
+        pal.characterId = toString(parameter:GetCharacterID())
+        pcall(function() pal.nickname = toString(parameter.SaveParameter.NickName) end)
+        pcall(function() pal.id = guidKey(handle:GetIndividualID().InstanceId) end)
+        pal.passives = readPassives(parameter)
+    end)
+    if not ok or pal.parameter == nil then return nil end
+    return pal
+end
+
+local function label(pal)
+    local name = pal.characterId or "?"
+    if pal.nickname and pal.nickname ~= "" then name = name .. " '" .. pal.nickname .. "'" end
+    return name
+end
+
+local function traits(list)
+    if list == nil then return "[unreadable]" end
+    if #list == 0 then return "[none]" end
+    return "[" .. table.concat(list, ", ") .. "]"
+end
+
+local function readPatients()
+    local pc = localController()
+    if not valid(pc) then return nil, "player controller unavailable" end
+    local holder = partyHolder(pc)
+    if holder == nil then return nil, "party not found for the current player" end
+    local recipient = readPal(holder, config.RECIPIENT_SLOT)
+    local donor = readPal(holder, config.DONOR_SLOT)
+    if recipient == nil or donor == nil then
+        return nil, string.format("put the recipient in party slot %d and the donor in slot %d",
+            config.RECIPIENT_SLOT + 1, config.DONOR_SLOT + 1)
+    end
+    if recipient.passives == nil or donor.passives == nil then
+        return nil, "could not read the traits of both Pals"
+    end
+    if recipient.id ~= nil and recipient.id == donor.id then
+        return nil, "the recipient and the donor are the same Pal"
+    end
+    if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
+        return nil, "species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId)
+    end
+    return { recipient = recipient, donor = donor }
+end
+
+local function writeWithFunctions(parameter, current, target)
+    for _, name in ipairs(current) do
+        parameter:RemovePassiveSkill(FName(name))
+    end
+    for _, name in ipairs(target) do
+        if probe.addArgs == 2 then
+            parameter:AddPassiveSkill(FName(name), FName("None"))
+        else
+            parameter:AddPassiveSkill(FName(name))
+        end
+    end
+end
+
+local function writeWithArray(parameter, target)
+    local array = parameter.SaveParameter.PassiveSkillList
+    array:Empty()
+    for i, name in ipairs(target) do
+        array[i] = FName(name)
+    end
+end
+
+local function writeTraits(pal, target)
+    local current = readPassives(pal.parameter) or {}
+    local attempts = {}
+    if probe.removeArgs and probe.addArgs then
+        table.insert(attempts, { name = "functions", run = function() writeWithFunctions(pal.parameter, current, target) end })
+    end
+    table.insert(attempts, { name = "array", run = function() writeWithArray(pal.parameter, target) end })
+    for _, attempt in ipairs(attempts) do
+        local ok, err = pcall(attempt.run)
+        local after = readPassives(pal.parameter)
+        if ok and sameList(after, target) then
+            return true, attempt.name
+        end
+        log(string.format("write via %s on %s failed: ok=%s err=%s now=%s", attempt.name, label(pal),
+            tostring(ok), tostring(err), traits(after)))
+    end
+    return false, nil
+end
+
+local function refreshEffects(pal)
+    pcall(function() pal.parameter:UpdatePassiveSkill() end)
+end
+
+local function operate()
+    if armed == nil or now() > armed.expires then
+        armed = nil
+        tell("Interact with the Trait Transplantation Table first.")
+        return
+    end
+    local patients, reason = readPatients()
+    if patients == nil then
+        armed = nil
+        tell("Operation cancelled: " .. reason .. ".")
+        return
+    end
+    if patients.recipient.id ~= armed.recipientId or patients.donor.id ~= armed.donorId then
+        armed = nil
+        tell("Operation cancelled: the party changed since the preview. Interact with the table again.")
+        return
+    end
+    armed = nil
+    runProbe()
+
+    local recipientBefore = patients.recipient.passives
+    local donorBefore = patients.donor.passives
+    log("operate: recipient " .. label(patients.recipient) .. " " .. traits(recipientBefore)
+        .. " | donor " .. label(patients.donor) .. " " .. traits(donorBefore))
+
+    local okRecipient, howRecipient = writeTraits(patients.recipient, donorBefore)
+    if not okRecipient then
+        writeTraits(patients.recipient, recipientBefore)
+        tell("Operation failed, nothing changed. Details are in UE4SS.log.")
+        return
+    end
+    local okDonor, howDonor = writeTraits(patients.donor, recipientBefore)
+    if not okDonor then
+        local restored = writeTraits(patients.recipient, recipientBefore)
+        writeTraits(patients.donor, donorBefore)
+        tell(restored and "Operation failed and was rolled back. Details are in UE4SS.log."
+            or "Operation failed and the rollback did not verify. Check both Pals; details are in UE4SS.log.")
+        return
+    end
+    refreshEffects(patients.recipient)
+    refreshEffects(patients.donor)
+
+    local recipientAfter = readPassives(patients.recipient.parameter)
+    local donorAfter = readPassives(patients.donor.parameter)
+    log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
+        tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
+    tell(string.format("Transplant complete. %s now has %s; %s now has %s.",
+        label(patients.recipient), traits(recipientAfter), label(patients.donor), traits(donorAfter)))
+end
+
+local function modelId(object)
+    local ok, id = pcall(function() return toString(object:TryGetMapObjectId()) end)
+    if ok and id then return id end
+    for _, method in ipairs({ "GetModel", "GetConcreteModel" }) do
+        local got, model = pcall(function() return object[method](object) end)
+        if got and valid(model) then
+            local okId, value = pcall(function() return toString(model.MapObjectMasterDataId) end)
+            if okId and value then return value end
+            okId, value = pcall(function() return toString(model:TryGetMapObjectId()) end)
+            if okId and value then return value end
+        end
+    end
+    return nil
+end
+
+local function onInteract(context)
+    local object = context:get()
+    if not valid(object) then return end
+    local id = modelId(object)
+    if id ~= config.TABLE_ID then return end
+    local patients, reason = readPatients()
+    if patients == nil then
+        armed = nil
+        tell("Trait Transplantation Table: " .. reason .. ".")
+        return
+    end
+    armed = {
+        expires = now() + config.CONFIRM_SECONDS,
+        recipientId = patients.recipient.id,
+        donorId = patients.donor.id,
+    }
+    tell(string.format("Recipient %s %s <- donor %s %s. All traits will be swapped. Press %s within %d s to operate.",
+        label(patients.recipient), traits(patients.recipient.passives),
+        label(patients.donor), traits(patients.donor.passives),
+        config.CONFIRM_KEY, config.CONFIRM_SECONDS))
+end
+
+RegisterHook("/Script/Engine.PlayerController:ClientRestart", function(context)
+    local pc = context:get()
+    if valid(pc) then
+        controller = pc
+        armed = nil
+    end
+end)
+
+local hooked, hookError = pcall(RegisterHook, "/Script/Pal.PalMapObjectConcreteModelBase:OnTriggerInteract",
+    function(context) pcall(onInteract, context) end)
+if not hooked then log("interaction hook unavailable: " .. tostring(hookError)) end
+
+local key = Key[config.CONFIRM_KEY]
+if key == nil then
+    log("unknown CONFIRM_KEY " .. tostring(config.CONFIRM_KEY) .. ", using F7")
+    key = Key.F7
+end
+RegisterKeyBind(key, function()
+    ExecuteInGameThread(function()
+        local ok, err = pcall(operate)
+        if not ok then log("operate error: " .. tostring(err)) end
+    end)
+end)
+
+ExecuteInGameThread(function() pcall(runProbe) end)
+
+log("v" .. VERSION .. " loaded")
