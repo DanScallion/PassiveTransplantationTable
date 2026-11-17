@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -132,21 +132,46 @@ local function runProbe()
     return probe
 end
 
+local function passiveName(value)
+    local okGet, inner = pcall(function() return value:get() end)
+    if okGet and inner ~= nil then
+        local name = toString(inner)
+        if name then return name end
+    end
+    return toString(value)
+end
+
+local function listFromArray(array)
+    if array == nil then return nil end
+    local list = {}
+    local function add(value)
+        local name = passiveName(value)
+        if name == nil then error("unreadable trait name") end
+        if name ~= "" and name ~= "None" then table.insert(list, name) end
+    end
+    if type(array) == "table" then
+        local ok = pcall(function()
+            for _, value in ipairs(array) do add(value) end
+        end)
+        if not ok then return nil end
+        return list
+    end
+    local ok = pcall(function()
+        array:ForEach(function(_, element) add(element) end)
+    end)
+    if not ok then return nil end
+    return list
+end
+
 local function readPassives(parameter)
     local ok, array = pcall(function() return parameter:GetPassiveSkillList() end)
-    if not ok or array == nil then
-        ok, array = pcall(function() return parameter.SaveParameter.PassiveSkillList end)
+    local list = ok and listFromArray(array) or nil
+    if list ~= nil then return list end
+    ok, array = pcall(function() return parameter.SaveParameter.PassiveSkillList end)
+    list = ok and listFromArray(array) or nil
+    if list == nil then
+        log("could not read traits: GetPassiveSkillList type=" .. type(array))
     end
-    if not ok or array == nil then return nil end
-    local list = {}
-    local iterated = pcall(function()
-        array:ForEach(function(_, element)
-            local okGet, value = pcall(function() return element:get() end)
-            local name = toString(okGet and value or element)
-            if name and name ~= "" and name ~= "None" then table.insert(list, name) end
-        end)
-    end)
-    if not iterated then return nil end
     return list
 end
 
