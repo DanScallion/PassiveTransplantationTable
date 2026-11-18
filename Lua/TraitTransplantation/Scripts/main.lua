@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.2.1"
+local VERSION = "0.4.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -115,6 +115,97 @@ local PROBE_TARGETS = {
     "/Script/Pal.PalMapObjectConcreteModelBase:OnTriggerInteract",
 }
 
+local REFRESH_CALLABLE = {
+    "OnUpdatePassiveSkill",
+    "OnRep_SaveParameter",
+    "OnRep_IndividualParameter",
+}
+
+local REFRESH_LOG_ONLY = {
+    "SetupPassiveSkills",
+    "UpdateApplyDatabaseToIndividualParameter",
+    "AllResetPassiveSkill",
+    "UpdateCharacterParameter_ServerInternal",
+    "OnUpdateCharacterParameter_ServerInternal",
+    "NaturalUpdateSaveParameter",
+}
+
+local REFRESH_CLASS_TARGETS = {
+    PalIndividualCharacterParameter = "parameter",
+    PalIndividualCharacterHandle = "handle",
+    PalCharacterParameterComponent = "parameterComponent",
+    PalCharacter = "actor",
+    PalOtomoHolderComponentBase = "holder",
+    PalPlayerController = "controller",
+    PalPlayerCharacter = "pawn",
+}
+
+local PER_PAL_TARGETS = { parameter = true, handle = true, parameterComponent = true, actor = true }
+
+local DISCOVER_CLASSES = {
+    "PalIndividualCharacterParameter", "PalIndividualCharacterHandle", "PalCharacterParameterComponent",
+    "PalPassiveSkillComponent", "PalCharacter", "PalPlayerCharacter", "PalPlayerController", "PalPlayerState",
+    "PalOtomoHolderComponentBase", "PalCharacterManager", "PalUtility",
+}
+
+local DISCOVER_PATTERN = { "passive", "status", "refresh", "recalc", "apply", "setup", "reset", "rank", "update" }
+
+local DISCOVER_OWNERS = { "RefreshParameterForCharacterAndHoldOtomo", "OnUpdatePassiveSkill", "UpdatePassiveSkill" }
+
+local function functionDescription(fn)
+    local params = {}
+    pcall(function()
+        fn:ForEachProperty(function(property)
+            table.insert(params, { name = toString(property:GetFName()) or "?",
+                class = toString(property:GetClass():GetFName()) or "?" })
+        end)
+    end)
+    return describe(params)
+end
+
+local function discover()
+    for _, className in ipairs(DISCOVER_CLASSES) do
+        local class = StaticFindObject("/Script/Pal." .. className)
+        if not valid(class) then
+            log("discover " .. className .. ": class not found")
+        else
+            local found = 0
+            pcall(function()
+                class:ForEachFunction(function(fn)
+                    local name = toString(fn:GetFName()) or "?"
+                    local lower = string.lower(name)
+                    for _, word in ipairs(DISCOVER_PATTERN) do
+                        if string.find(lower, word, 1, true) then
+                            found = found + 1
+                            log("discover " .. className .. ":" .. name .. " " .. functionDescription(fn))
+                            break
+                        end
+                    end
+                end)
+            end)
+            log("discover " .. className .. ": " .. found .. " matching functions")
+        end
+    end
+    for _, name in ipairs(DISCOVER_OWNERS) do
+        local ok, list = pcall(FindObjects, 20, "Function", name, 0, 0, false)
+        local owners = {}
+        if ok and type(list) == "table" then
+            for _, fn in ipairs(list) do
+                local okName, full = pcall(function() return fn:GetFullName() end)
+                if okName then table.insert(owners, full) end
+            end
+        end
+        if #owners == 0 then
+            local okOne, fn = pcall(FindObject, "Function", name)
+            if okOne and valid(fn) then
+                local okName, full = pcall(function() return fn:GetFullName() end)
+                if okName then table.insert(owners, full) end
+            end
+        end
+        log("discover owner of " .. name .. ": " .. (#owners > 0 and table.concat(owners, " | ") or "not found"))
+    end
+end
+
 local function runProbe()
     if probe ~= nil then return probe end
     probe = { signatures = {} }
@@ -129,6 +220,32 @@ local function runProbe()
     probe.removeArgs = (#remove == 1 and allNames(remove)) and 1 or nil
     log("probe result: AddPassiveSkill args=" .. tostring(probe.addArgs)
         .. " RemovePassiveSkill args=" .. tostring(probe.removeArgs))
+
+    probe.refresh = {}
+    for _, name in ipairs(REFRESH_LOG_ONLY) do
+        for className, _ in pairs(REFRESH_CLASS_TARGETS) do
+            local params = functionSignature("/Script/Pal." .. className .. ":" .. name)
+            if params ~= nil and config.PROBE_LOG then
+                log("probe refresh candidate (never called) " .. className .. ":" .. name .. " " .. describe(params))
+            end
+        end
+    end
+    for _, name in ipairs(REFRESH_CALLABLE) do
+        for className, target in pairs(REFRESH_CLASS_TARGETS) do
+            local params = functionSignature("/Script/Pal." .. className .. ":" .. name)
+            if params ~= nil then
+                local callable = #inputs(params) == 0
+                if config.PROBE_LOG then
+                    log("probe refresh " .. className .. ":" .. name .. " " .. describe(params)
+                        .. (callable and " -> will call on " .. target or " -> has arguments, not called"))
+                end
+                if callable then
+                    table.insert(probe.refresh, { class = className, name = name, target = target })
+                end
+            end
+        end
+    end
+    if config.PROBE_DISCOVER then pcall(discover) end
     return probe
 end
 
@@ -279,7 +396,7 @@ local function readPatients()
     if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
         return nil, "species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId)
     end
-    return { recipient = recipient, donor = donor }
+    return { recipient = recipient, donor = donor, controller = pc, holder = holder }
 end
 
 local function writeWithFunctions(parameter, current, target)
@@ -322,8 +439,68 @@ local function writeTraits(pal, target)
     return false, nil
 end
 
-local function refreshEffects(pal)
-    pcall(function() pal.parameter:UpdatePassiveSkill() end)
+local function palTargets(pal)
+    local targets = { parameter = pal.parameter, handle = pal.handle }
+    local okActor, actor = pcall(function() return pal.handle:TryGetIndividualActor() end)
+    if okActor and valid(actor) then
+        targets.actor = actor
+        local okComponent, component = pcall(function() return actor:GetCharacterParameterComponent() end)
+        if okComponent and valid(component) then targets.parameterComponent = component end
+    end
+    return targets
+end
+
+local function callRefresh(entry, object, who)
+    if not valid(object) then return end
+    local ok, err = pcall(function() object[entry.name](object) end)
+    log(string.format("refresh %s:%s on %s (%s): %s", entry.class, entry.name, entry.target, who,
+        ok and "ok" or ("error " .. tostring(err))))
+end
+
+local function setupSkillsOnActor(actor, list, who)
+    local class = StaticFindObject("/Script/Pal.PalPassiveSkillComponent")
+    if not valid(class) then
+        log("refresh SetupSkillFromSelf (" .. who .. "): PalPassiveSkillComponent class not found")
+        return
+    end
+    local okComponent, component = pcall(function() return actor:GetComponentByClass(class) end)
+    if not okComponent or not valid(component) then
+        log("refresh SetupSkillFromSelf (" .. who .. "): no passive skill component on the summoned Pal")
+        return
+    end
+    local names = {}
+    for _, name in ipairs(list) do table.insert(names, FName(name)) end
+    local ok, err = pcall(function() component:SetupSkillFromSelf(actor, names) end)
+    log(string.format("refresh PalPassiveSkillComponent:SetupSkillFromSelf (%s) %s: %s", who, traits(list),
+        ok and "ok" or ("error " .. tostring(err))))
+end
+
+local function refreshEffects(patients, recipientList, donorList)
+    if not config.REFRESH_AFTER_SWAP then return end
+    local shared = { holder = patients.holder, controller = patients.controller }
+    pcall(function() shared.pawn = patients.controller.Pawn end)
+    local perPal = {
+        { who = "recipient", targets = palTargets(patients.recipient), list = recipientList },
+        { who = "donor", targets = palTargets(patients.donor), list = donorList },
+    }
+    for _, entry in ipairs(probe.refresh or {}) do
+        if PER_PAL_TARGETS[entry.target] then
+            for _, pal in ipairs(perPal) do
+                callRefresh(entry, pal.targets[entry.target], pal.who)
+            end
+        else
+            callRefresh(entry, shared[entry.target], "shared")
+        end
+    end
+    if config.REFRESH_SETUP_SKILLS then
+        for _, pal in ipairs(perPal) do
+            if pal.targets.actor ~= nil then
+                setupSkillsOnActor(pal.targets.actor, pal.list, pal.who)
+            else
+                log("refresh SetupSkillFromSelf (" .. pal.who .. "): Pal not summoned, skipped")
+            end
+        end
+    end
 end
 
 local function operate()
@@ -365,11 +542,19 @@ local function operate()
             or "Operation failed and the rollback did not verify. Check both Pals; details are in UE4SS.log.")
         return
     end
-    refreshEffects(patients.recipient)
-    refreshEffects(patients.donor)
+    refreshEffects(patients, donorBefore, recipientBefore)
 
     local recipientAfter = readPassives(patients.recipient.parameter)
     local donorAfter = readPassives(patients.donor.parameter)
+    if not sameList(recipientAfter, donorBefore) or not sameList(donorAfter, recipientBefore) then
+        log("WARNING: traits changed during refresh | recipient " .. traits(recipientAfter)
+            .. " | donor " .. traits(donorAfter))
+        writeTraits(patients.recipient, donorBefore)
+        writeTraits(patients.donor, recipientBefore)
+        recipientAfter = readPassives(patients.recipient.parameter)
+        donorAfter = readPassives(patients.donor.parameter)
+        tell("Warning: the stat refresh changed traits; they were written again. Check both Pals and UE4SS.log.")
+    end
     log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
         tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
     tell(string.format("Transplant complete. %s now has %s; %s now has %s.",
