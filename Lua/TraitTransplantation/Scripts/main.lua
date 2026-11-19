@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.4.0"
+local VERSION = "0.4.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -145,12 +145,18 @@ local PER_PAL_TARGETS = { parameter = true, handle = true, parameterComponent = 
 local DISCOVER_CLASSES = {
     "PalIndividualCharacterParameter", "PalIndividualCharacterHandle", "PalCharacterParameterComponent",
     "PalPassiveSkillComponent", "PalCharacter", "PalPlayerCharacter", "PalPlayerController", "PalPlayerState",
-    "PalOtomoHolderComponentBase", "PalCharacterManager", "PalUtility",
+    "PalOtomoHolderComponentBase", "PalCharacterManager", "PalUtility", "PalPlayerInventoryData",
+    "PalNetworkPlayerComponent", "PalNetworkIndividualComponent", "PalItemContainer",
 }
 
-local DISCOVER_PATTERN = { "passive", "status", "refresh", "recalc", "apply", "setup", "reset", "rank", "update" }
+local DISCOVER_PATTERN = { "sanity", "sick", "money", "consume", "operat", "removeitem", "additem" }
 
-local DISCOVER_OWNERS = { "RefreshParameterForCharacterAndHoldOtomo", "OnUpdatePassiveSkill", "UpdatePassiveSkill" }
+local DISCOVER_OWNERS = {
+    "TriggerBaseCampWorkerSick", "TriggerBaseCampWorkerSickServerInternal", "GetWorkerSick",
+    "AffectSanityValue", "Sanity_Decrease", "SetSanityToBaseCampPal", "RecoverSanityTo", "GetSanityValue",
+    "AddMoney", "RequestCalcMoney", "RequestChangePassiveSkill", "RequestRequestChangePassiveSkill_ServerInternal",
+    "ConsumePassiveSkillChange", "OnOperatingPassiveComplete", "NotifyOperatingPassiveComplete_ToClient",
+}
 
 local function functionDescription(fn)
     local params = {}

@@ -8,6 +8,6 @@ return {
     CHAT_MESSAGES = true,
     REFRESH_AFTER_SWAP = true,
     REFRESH_SETUP_SKILLS = true,
-    PROBE_DISCOVER = false,
+    PROBE_DISCOVER = true,
     PROBE_LOG = true,
 }
