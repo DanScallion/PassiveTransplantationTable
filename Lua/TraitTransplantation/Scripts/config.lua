@@ -8,6 +8,10 @@ return {
     CHAT_MESSAGES = true,
     REFRESH_AFTER_SWAP = true,
     REFRESH_SETUP_SKILLS = true,
+    SIDE_EFFECTS = true,
+    SANITY_DROP = 30,
+    SICKNESS = "DepressionSprain",
+    FEE_GOLD = 50000,
     PROBE_DISCOVER = true,
     PROBE_LOG = true,
 }

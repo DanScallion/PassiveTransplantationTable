@@ -9,6 +9,8 @@ RAW_DATA = b"\x08\x00\x00\x00RawData\x00"
 NICK_NAME = b"\x09\x00\x00\x00NickName\x00"
 PASSIVES = b"\x11\x00\x00\x00PassiveSkillList\x00"
 OWNER = b"\x0f\x00\x00\x00OwnerPlayerUId\x00"
+SANITY = b"\x0c\x00\x00\x00SanityValue\x00"
+WORKER_SICK = b"\x0b\x00\x00\x00WorkerSick\x00"
 
 
 def decompressor(dll):
@@ -52,6 +54,11 @@ def prop(d, key, start, end, kind):
     o += 8
     if kind in ("NameProperty", "StrProperty"):
         return fstr(d, o + 1)[0]
+    if kind == "FloatProperty":
+        return round(struct.unpack_from("<f", d, o + 1)[0], 2)
+    if kind == "EnumProperty":
+        _, o = fstr(d, o)
+        return fstr(d, o + 1)[0].split("::")[-1]
     inner, o = fstr(d, o)
     o += 1
     count = struct.unpack_from("<i", d, o)[0]
@@ -82,6 +89,8 @@ def pals(level_path, dec):
             "species": species,
             "nick": prop(d, NICK_NAME, s, end, "StrProperty") or "",
             "passives": prop(d, PASSIVES, s, end, "ArrayProperty") or [],
+            "sanity": prop(d, SANITY, s, end, "FloatProperty"),
+            "sick": prop(d, WORKER_SICK, s, end, "EnumProperty") or "None",
         })
     return result
 
@@ -98,7 +107,8 @@ def resolve_world(arg):
 
 
 def line(p):
-    return f'{p["id"][:8]}  {p["species"]:<24} {p["nick"]!r:<18} {p["passives"]}'
+    return (f'{p["id"][:8]}  {p["species"]:<24} {p["nick"]!r:<18} sanity={("default" if p["sanity"] is None else p["sanity"])!s:<7} '
+            f'sick={p["sick"]:<16} {p["passives"]}')
 
 
 def main():

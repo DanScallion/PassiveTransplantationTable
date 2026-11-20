@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.4.1"
+local VERSION = "0.5.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -169,6 +169,14 @@ local function functionDescription(fn)
     return describe(params)
 end
 
+local DISCOVER_ALL_FUNCTIONS = {
+    PalPlayerInventoryData = true, PalItemContainer = true, PalItemSlot = true,
+    PalNetworkItemComponent = true, PalItemContainerManager = true,
+}
+for _, extra in ipairs({ "PalItemSlot", "PalNetworkItemComponent", "PalItemContainerManager" }) do
+    table.insert(DISCOVER_CLASSES, extra)
+end
+
 local function discover()
     for _, className in ipairs(DISCOVER_CLASSES) do
         local class = StaticFindObject("/Script/Pal." .. className)
@@ -180,8 +188,9 @@ local function discover()
                 class:ForEachFunction(function(fn)
                     local name = toString(fn:GetFName()) or "?"
                     local lower = string.lower(name)
+                    local everything = DISCOVER_ALL_FUNCTIONS[className] == true
                     for _, word in ipairs(DISCOVER_PATTERN) do
-                        if string.find(lower, word, 1, true) then
+                        if everything or string.find(lower, word, 1, true) then
                             found = found + 1
                             log("discover " .. className .. ":" .. name .. " " .. functionDescription(fn))
                             break
@@ -509,6 +518,63 @@ local function refreshEffects(patients, recipientList, donorList)
     end
 end
 
+local sickValueCache = nil
+
+local function sickValue(name)
+    if sickValueCache ~= nil then return sickValueCache[name] end
+    sickValueCache = {}
+    local enum = StaticFindObject("/Script/Pal.EPalBaseCampWorkerSickType")
+    if not valid(enum) then
+        log("side effects: EPalBaseCampWorkerSickType not found")
+        return nil
+    end
+    pcall(function()
+        enum:ForEachName(function(enumName, value)
+            local text = toString(enumName) or ""
+            local short = string.match(text, "::(.+)$") or text
+            sickValueCache[short] = value
+        end)
+    end)
+    local names = {}
+    for k, v in pairs(sickValueCache) do table.insert(names, k .. "=" .. tostring(v)) end
+    log("side effects: sickness values " .. table.concat(names, ", "))
+    return sickValueCache[name]
+end
+
+local function applySideEffects(pal, who)
+    local parameter = pal.parameter
+    local ok = true
+
+    local okRead, before = pcall(function() return parameter:GetSanityValue() end)
+    if okRead and type(before) == "number" then
+        local target = math.max(0, before - config.SANITY_DROP)
+        local okWrite, err = pcall(function() parameter.SaveParameter.SanityValue = target end)
+        local _, after = pcall(function() return parameter:GetSanityValue() end)
+        local verified = okWrite and type(after) == "number" and math.abs(after - target) < 0.01
+        log(string.format("side effects (%s): sanity %.1f -> %s (target %.1f)%s", who, before, tostring(after),
+            target, verified and "" or (" FAILED " .. tostring(err))))
+        ok = ok and verified
+    else
+        log("side effects (" .. who .. "): sanity unreadable " .. tostring(before))
+        ok = false
+    end
+
+    local wanted = sickValue(config.SICKNESS)
+    if wanted == nil then
+        log("side effects (" .. who .. "): sickness " .. tostring(config.SICKNESS) .. " not found in the enum")
+        return false
+    end
+    local _, sickBefore = pcall(function() return parameter:GetWorkerSick() end)
+    local okSick, sickErr = pcall(function() parameter.SaveParameter.WorkerSick = wanted end)
+    local _, sickAfter = pcall(function() return parameter:GetWorkerSick() end)
+    local sickVerified = okSick and sickAfter == wanted
+    log(string.format("side effects (%s): sickness %s -> %s (target %s=%s)%s", who, tostring(sickBefore),
+        tostring(sickAfter), tostring(config.SICKNESS), tostring(wanted),
+        sickVerified and "" or (" FAILED " .. tostring(sickErr))))
+    pcall(function() parameter:OnRep_SaveParameter() end)
+    return ok and sickVerified
+end
+
 local function operate()
     if armed == nil or now() > armed.expires then
         armed = nil
@@ -563,8 +629,16 @@ local function operate()
     end
     log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
         tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
-    tell(string.format("Transplant complete. %s now has %s; %s now has %s.",
-        label(patients.recipient), traits(recipientAfter), label(patients.donor), traits(donorAfter)))
+    local effects = ""
+    if config.SIDE_EFFECTS then
+        local okRecipientEffects = applySideEffects(patients.recipient, "recipient")
+        local okDonorEffects = applySideEffects(patients.donor, "donor")
+        effects = (okRecipientEffects and okDonorEffects)
+            and " Side effects: both patients feel a little less like themselves (sanity down, Depression)."
+            or " Side effects could not be applied to both patients; details are in UE4SS.log."
+    end
+    tell(string.format("Transplant complete. %s now has %s; %s now has %s.%s",
+        label(patients.recipient), traits(recipientAfter), label(patients.donor), traits(donorAfter), effects))
 end
 
 local function modelId(object)
