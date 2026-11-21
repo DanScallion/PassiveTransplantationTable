@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.5.1"
+local VERSION = "0.6.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -575,6 +575,114 @@ local function applySideEffects(pal, who)
     return ok and sickVerified
 end
 
+local MONEY = "Money"
+
+local function wallet()
+    local pc = localController()
+    if not valid(pc) then return nil, "player controller unavailable" end
+    local result = {}
+    local ok, err = pcall(function()
+        local utility = StaticFindObject("/Script/Pal.Default__PalUtility")
+        local state = utility:GetPlayerState(pc.Pawn)
+        result.inventory = state:GetInventoryData()
+        local transmitter = pc.Transmitter
+        local okItem, item = pcall(function() return transmitter:GetItem() end)
+        if not okItem or not valid(item) then item = transmitter.Item end
+        result.itemComponent = item
+    end)
+    if not ok or not valid(result.inventory) then return nil, "inventory unavailable " .. tostring(err) end
+    if not valid(result.itemComponent) then return nil, "item component unavailable" end
+    return result
+end
+
+local function goldCount(inventory)
+    local ok, count = pcall(function() return inventory:CountItemNum64(FName(MONEY)) end)
+    if ok and type(count) == "number" then return count end
+    return nil
+end
+
+local function goldSlots(inventory)
+    local slots = {}
+    pcall(function()
+        local containers = inventory.InventoryMultiHelper.Containers
+        for c = 1, #containers do
+            local container = containers[c]
+            if valid(container) then
+                local array = container.ItemSlotArray
+                for i = 1, #array do
+                    local slot = array[i]
+                    local okId, id = pcall(function() return slot.ItemId.StaticId:ToString() end)
+                    if okId and id == MONEY then
+                        local count = tonumber(slot.StackCount) or 0
+                        if count > 0 then table.insert(slots, { slot = slot, count = count }) end
+                    end
+                end
+            end
+        end
+    end)
+    table.sort(slots, function(a, b) return a.count > b.count end)
+    return slots
+end
+
+local function sendPayment(w, fee)
+    local guidLibrary = StaticFindObject("/Script/Engine.Default__KismetGuidLibrary")
+    local remaining = fee
+    for _, entry in ipairs(goldSlots(w.inventory)) do
+        if remaining <= 0 then break end
+        local take = math.min(remaining, entry.count)
+        local ok, err = pcall(function()
+            local slotId = entry.slot:GetSlotId()
+            w.itemComponent:RequestDispose_ToServer(guidLibrary:NewGuid(), { SlotId = slotId, Num = take })
+        end)
+        log(string.format("payment: dispose %d of a stack of %d: %s", take, entry.count,
+            ok and "sent" or ("error " .. tostring(err))))
+        if not ok then return false end
+        remaining = remaining - take
+    end
+    return remaining <= 0
+end
+
+local function refund(fee)
+    local w = wallet()
+    if w == nil then
+        log("refund FAILED: inventory unavailable")
+        return false
+    end
+    local before = goldCount(w.inventory)
+    local ok, err = pcall(function()
+        w.inventory:AddItem_ServerInternal(FName(MONEY), fee, false, 0.0, true)
+    end)
+    local after = goldCount(w.inventory)
+    log(string.format("refund %d: %s, gold %s -> %s", fee, ok and "sent" or ("error " .. tostring(err)),
+        tostring(before), tostring(after)))
+    return ok and before ~= nil and after == before + fee
+end
+
+local performSwap
+
+local function finishPaidOperation(expected, goldBefore, fee)
+    local patients, reason = readPatients()
+    local w = wallet()
+    local goldAfter = w and goldCount(w.inventory) or nil
+    log(string.format("payment: gold %s -> %s (expected %s)", tostring(goldBefore), tostring(goldAfter),
+        tostring(goldBefore - fee)))
+    if goldAfter == nil or goldAfter > goldBefore - fee then
+        if goldAfter ~= nil and goldAfter < goldBefore then refund(goldBefore - goldAfter) end
+        tell("Operation cancelled: the fee could not be taken, so nothing was changed. Details are in UE4SS.log.")
+        return
+    end
+    if patients == nil or patients.recipient.id ~= expected.recipientId or patients.donor.id ~= expected.donorId then
+        local refunded = refund(fee)
+        tell("Operation cancelled: " .. (reason or "the party changed during payment") .. "."
+            .. (refunded and " Your fee was refunded." or " The refund did not verify; check your gold and UE4SS.log."))
+        return
+    end
+    if not performSwap(patients) then
+        local refunded = refund(fee)
+        tell(refunded and "Your fee was refunded." or "The refund did not verify; check your gold and UE4SS.log.")
+    end
+end
+
 local function operate()
     if armed == nil or now() > armed.expires then
         armed = nil
@@ -592,9 +700,46 @@ local function operate()
         tell("Operation cancelled: the party changed since the preview. Interact with the table again.")
         return
     end
+    local expected = { recipientId = armed.recipientId, donorId = armed.donorId }
     armed = nil
     runProbe()
 
+    local fee = tonumber(config.FEE_GOLD) or 0
+    if fee <= 0 then
+        performSwap(patients)
+        return
+    end
+    local w, walletError = wallet()
+    if w == nil then
+        tell("Operation cancelled: could not read your gold (" .. tostring(walletError) .. ").")
+        return
+    end
+    local goldBefore = goldCount(w.inventory)
+    if goldBefore == nil then
+        tell("Operation cancelled: could not read your gold.")
+        return
+    end
+    if goldBefore < fee then
+        tell(string.format("Operation cancelled: the fee is %d gold and you have %d.", fee, goldBefore))
+        return
+    end
+    if not sendPayment(w, fee) then
+        local w2 = wallet()
+        local now2 = w2 and goldCount(w2.inventory) or nil
+        if now2 ~= nil and now2 < goldBefore then refund(goldBefore - now2) end
+        tell("Operation cancelled: the fee could not be taken, so nothing was changed. Details are in UE4SS.log.")
+        return
+    end
+    tell(string.format("Fee of %d gold paid. Operating...", fee))
+    ExecuteWithDelay(config.PAYMENT_CHECK_MS, function()
+        ExecuteInGameThread(function()
+            local ok, err = pcall(finishPaidOperation, expected, goldBefore, fee)
+            if not ok then log("finish error: " .. tostring(err)) end
+        end)
+    end)
+end
+
+performSwap = function(patients)
     local recipientBefore = patients.recipient.passives
     local donorBefore = patients.donor.passives
     log("operate: recipient " .. label(patients.recipient) .. " " .. traits(recipientBefore)
@@ -604,7 +749,7 @@ local function operate()
     if not okRecipient then
         writeTraits(patients.recipient, recipientBefore)
         tell("Operation failed, nothing changed. Details are in UE4SS.log.")
-        return
+        return false
     end
     local okDonor, howDonor = writeTraits(patients.donor, recipientBefore)
     if not okDonor then
@@ -612,7 +757,7 @@ local function operate()
         writeTraits(patients.donor, donorBefore)
         tell(restored and "Operation failed and was rolled back. Details are in UE4SS.log."
             or "Operation failed and the rollback did not verify. Check both Pals; details are in UE4SS.log.")
-        return
+        return false
     end
     refreshEffects(patients, donorBefore, recipientBefore)
 
@@ -639,6 +784,7 @@ local function operate()
     end
     tell(string.format("Transplant complete. %s now has %s; %s now has %s.%s",
         label(patients.recipient), traits(recipientAfter), label(patients.donor), traits(donorAfter), effects))
+    return true
 end
 
 local function modelId(object)
@@ -672,9 +818,11 @@ local function onInteract(context)
         recipientId = patients.recipient.id,
         donorId = patients.donor.id,
     }
-    tell(string.format("Recipient %s %s <- donor %s %s. All traits will be swapped. Press %s within %d s to operate.",
+    local fee = tonumber(config.FEE_GOLD) or 0
+    tell(string.format("Recipient %s %s <- donor %s %s. All traits will be swapped%s. Press %s within %d s to operate.",
         label(patients.recipient), traits(patients.recipient.passives),
         label(patients.donor), traits(patients.donor.passives),
+        fee > 0 and string.format(" for %d gold", fee) or "",
         config.CONFIRM_KEY, config.CONFIRM_SECONDS))
 end
 

@@ -12,6 +12,7 @@ return {
     SANITY_DROP = 30,
     SICKNESS = "DepressionSprain",
     FEE_GOLD = 50000,
-    PROBE_DISCOVER = true,
+    PAYMENT_CHECK_MS = 1500,
+    PROBE_DISCOVER = false,
     PROBE_LOG = true,
 }
