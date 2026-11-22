@@ -13,6 +13,7 @@ return {
     SICKNESS = "DepressionSprain",
     FEE_GOLD = 50000,
     PAYMENT_CHECK_MS = 1500,
+    CLOSE_VANILLA_SCREEN = true,
     PROBE_DISCOVER = false,
     PROBE_LOG = true,
 }

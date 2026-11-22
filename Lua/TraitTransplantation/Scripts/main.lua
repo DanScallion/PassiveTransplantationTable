@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.6.0"
+local VERSION = "0.7.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -802,11 +802,61 @@ local function modelId(object)
     return nil
 end
 
+local SURGERY_WIDGET_CLASS = "WBP_OperatingTable_C"
+local CLOSE_METHODS = { "CloseAction", "Close", "DeactivateWidget" }
+local CLOSE_DELAYS_MS = { 50, 150, 400, 800 }
+
+local function widgetOpen(widget)
+    local open = false
+    local ok = pcall(function() open = widget:IsActivated() end)
+    if ok and open then return true end
+    pcall(function() open = widget:IsInViewport() end)
+    return open == true
+end
+
+local function closeSurgeryWidgets(attempt)
+    local ok, list = pcall(FindAllOf, SURGERY_WIDGET_CLASS)
+    if not ok or list == nil then return false end
+    local closed = false
+    for _, widget in ipairs(list) do
+        if valid(widget) and widgetOpen(widget) then
+            for _, method in ipairs(CLOSE_METHODS) do
+                local called, err = pcall(function() widget[method](widget) end)
+                if called then
+                    log(string.format("closed the vanilla surgery screen via %s (attempt %d)", method, attempt))
+                    closed = true
+                    break
+                end
+                log(string.format("closing the vanilla surgery screen via %s failed: %s", method, tostring(err)))
+            end
+        end
+    end
+    return closed
+end
+
+local function scheduleCloseVanillaScreen()
+    if not config.CLOSE_VANILLA_SCREEN then return end
+    local done = false
+    for attempt, delay in ipairs(CLOSE_DELAYS_MS) do
+        ExecuteWithDelay(delay, function()
+            ExecuteInGameThread(function()
+                if done then return end
+                local ok, closed = pcall(closeSurgeryWidgets, attempt)
+                if ok and closed then done = true end
+                if attempt == #CLOSE_DELAYS_MS and not done then
+                    log("no open vanilla surgery screen found to close")
+                end
+            end)
+        end)
+    end
+end
+
 local function onInteract(context)
     local object = context:get()
     if not valid(object) then return end
     local id = modelId(object)
     if id ~= config.TABLE_ID then return end
+    scheduleCloseVanillaScreen()
     local patients, reason = readPatients()
     if patients == nil then
         armed = nil
