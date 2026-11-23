@@ -1,0 +1,616 @@
+return function(ctx)
+    local M = {}
+
+    local BUTTON_CLASS = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalInvisibleButton.WBP_PalInvisibleButton_C"
+    local BUTTON_BASE = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalCommonButtonBase.WBP_PalCommonButtonBase_C"
+    local WINDOW_ROWS = 10
+    local PANEL_ROWS = 8
+    local Z_ORDER = 600
+    local POLL_MS = 150
+    local RF_MARK_AS_ROOT_SET = 0x80
+
+    local VISIBLE, COLLAPSED, HIT_TEST_INVISIBLE = 0, 1, 3
+    local FILL, LEFT, CENTER = 0, 1, 2
+
+    local COLOR = {
+        dim = { R = 0, G = 0, B = 0, A = 0.92 },
+        panel = { R = 0.006, G = 0.009, B = 0.014, A = 1 },
+        row = { R = 0.02, G = 0.028, B = 0.04, A = 1 },
+        rowHover = { R = 0.06, G = 0.085, B = 0.12, A = 1 },
+        button = { R = 0.05, G = 0.07, B = 0.1, A = 1 },
+        buttonHover = { R = 0.12, G = 0.16, B = 0.22, A = 1 },
+        operate = { R = 0.55, G = 0.12, B = 0.06, A = 1 },
+        operateHover = { R = 0.8, G = 0.2, B = 0.1, A = 1 },
+        title = { R = 1, G = 0.55, B = 0.2, A = 1 },
+        text = { R = 0.85, G = 0.87, B = 0.9, A = 1 },
+        muted = { R = 0.45, G = 0.5, B = 0.56, A = 1 },
+    }
+
+    local log, valid, toString = ctx.log, ctx.valid, ctx.toString
+
+    local buttons = {}
+    local hooked = false
+    local window = nil
+    local panel = nil
+    local watch = nil
+
+    local function native(path)
+        local object = StaticFindObject(path)
+        if valid(object) then return object end
+        return nil
+    end
+
+    local function loadClass(path)
+        local class = native(path)
+        if class then return class end
+        pcall(LoadAsset, path)
+        class = native(path)
+        if class then
+            pcall(function()
+                local holder = StaticConstructObject(native("/Script/UMG.Image"), class:GetOuter(), FName("None"),
+                    RF_MARK_AS_ROOT_SET)
+                holder:SetBrushResourceObject(class)
+            end)
+        end
+        return class
+    end
+
+    local function new(name, outer)
+        local class = native("/Script/UMG." .. name)
+        if not class then error("no UMG class " .. name) end
+        return StaticConstructObject(class, outer, 0, 0, 0, nil, false, false, nil)
+    end
+
+    local function create(owner, class)
+        return native("/Script/UMG.Default__WidgetBlueprintLibrary"):Create(owner, class, nil)
+    end
+
+    local function margin(l, t, r, b)
+        return { Left = l, Top = t or l, Right = r or l, Bottom = b or t or l }
+    end
+
+    local function fill(slot)
+        slot:SetHorizontalAlignment(FILL)
+        slot:SetVerticalAlignment(FILL)
+        return slot
+    end
+
+    local function children(widget)
+        local list = {}
+        pcall(function()
+            for i = 0, widget:GetChildrenCount() - 1 do table.insert(list, widget:GetChildAt(i)) end
+        end)
+        return list
+    end
+
+    local function findIn(root, className)
+        local class = native("/Script/UMG." .. className)
+        if not class or not valid(root) then return nil end
+        local queue = { root }
+        local head = 1
+        while queue[head] ~= nil and head < 3000 do
+            local widget = queue[head]
+            head = head + 1
+            local okIs, is = pcall(function() return widget:IsA(class) end)
+            if okIs and is then return widget end
+            for _, child in ipairs(children(widget)) do table.insert(queue, child) end
+        end
+        return nil
+    end
+
+    local function treeRoot(owner)
+        local ok, root = pcall(function() return owner.WidgetTree.RootWidget end)
+        if ok and valid(root) then return root end
+        return nil
+    end
+
+    local function property(object, name)
+        local ok, value = pcall(function() return object[name] end)
+        if ok and valid(value) then return value end
+        return nil
+    end
+
+    local function isShown(widget)
+        local ok, shown = pcall(function() return widget:IsVisible() end)
+        return ok and shown == true
+    end
+
+    local function paint(image, color)
+        pcall(function() image:SetColorAndOpacity(color) end)
+    end
+
+    local function tint(text, color)
+        pcall(function() text:SetColorAndOpacity({ SpecifiedColor = color, ColorUseRule = 0 }) end)
+    end
+
+    local function newText(env, content, size, color)
+        local text = new("TextBlock", env.tree)
+        pcall(function()
+            if env.fontSource then text:SetFont(env.fontSource.Font) end
+            local font = text.Font
+            font.Size = size
+            text:SetFont(font)
+        end)
+        text:SetText(FText(content or ""))
+        tint(text, color or COLOR.text)
+        return text
+    end
+
+    local function sized(env, content, width, height)
+        local box = new("SizeBox", env.tree)
+        if width then box:SetWidthOverride(width) end
+        if height then box:SetHeightOverride(height) end
+        box:SetContent(content)
+        return box
+    end
+
+    local function register(button, entry)
+        entry.button = button
+        entry.name = button:GetFullName()
+        buttons[button:GetAddress()] = entry
+        return entry
+    end
+
+    local function entryOf(button)
+        if not valid(button) then return nil end
+        local entry = buttons[button:GetAddress()]
+        if entry and valid(entry.button) and entry.name == button:GetFullName() then return entry end
+        return nil
+    end
+
+    local function ensureHooks()
+        if hooked then return true end
+        if not loadClass(BUTTON_BASE) then
+            log("menu: button base class not loaded")
+            return false
+        end
+        local okClick, errClick = pcall(RegisterHook, BUTTON_BASE .. ":BP_OnClicked", function(context)
+            local entry = entryOf(context:get())
+            if entry and entry.action then
+                local ok, err = pcall(entry.action)
+                if not ok then log("menu click error: " .. tostring(err)) end
+            end
+        end)
+        if not okClick then
+            log("menu: click hook failed: " .. tostring(errClick))
+            return false
+        end
+        pcall(RegisterHook, BUTTON_BASE .. ":BP_OnHovered", function(context)
+            local entry = entryOf(context:get())
+            if entry and entry.back then paint(entry.back, entry.hover) end
+        end)
+        pcall(RegisterHook, BUTTON_BASE .. ":BP_OnUnhovered", function(context)
+            local entry = entryOf(context:get())
+            if entry and entry.back then paint(entry.back, entry.color) end
+        end)
+        hooked = true
+        return true
+    end
+
+    local function newButton(env, label, width, height, color, hover, action, size)
+        local back = new("Image", env.tree)
+        paint(back, color)
+        local text = newText(env, label, size or 16, COLOR.text)
+        text:SetVisibility(HIT_TEST_INVISIBLE)
+        local button = create(env.owner, env.buttonClass)
+        local stack = new("Overlay", env.tree)
+        fill(stack:AddChildToOverlay(back))
+        local textSlot = stack:AddChildToOverlay(text)
+        textSlot:SetHorizontalAlignment(width and CENTER or LEFT)
+        textSlot:SetVerticalAlignment(CENTER)
+        textSlot:SetPadding(margin(12, 0))
+        fill(stack:AddChildToOverlay(button))
+        local entry = register(button, { back = back, text = text, color = color, hover = hover, action = action })
+        entry.widget = sized(env, stack, width, height)
+        return entry
+    end
+
+    local function setEntry(entry, label, action, visible)
+        entry.text:SetText(FText(label or ""))
+        entry.action = action
+        paint(entry.back, entry.color)
+        entry.widget:SetVisibility(visible and VISIBLE or COLLAPSED)
+    end
+
+    local function environment(owner)
+        local env = { owner = owner, tree = owner.WidgetTree }
+        env.fontSource = findIn(treeRoot(owner), "TextBlock")
+        env.buttonClass = loadClass(BUTTON_CLASS)
+        if not env.buttonClass then error("button class not loaded") end
+        return env
+    end
+
+    local function closeOwner(owner)
+        if window and valid(window.root) then pcall(function() window.root:SetVisibility(COLLAPSED) end) end
+        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
+        if not valid(owner) then return end
+        for _, method in ipairs({ "CloseAction", "Close", "DeactivateWidget" }) do
+            if pcall(function() owner[method](owner) end) then return end
+        end
+    end
+
+    local function palLine(pal)
+        local where = pal.source == "party" and "[party] " or ""
+        return string.format("%s%s   %s", where, ctx.label(pal), ctx.traits(pal.passives))
+    end
+
+    local function pageCount(list, rows)
+        return math.max(1, math.ceil(#list / rows))
+    end
+
+    local function operateAndClose(view)
+        local recipientId, donorId = view.flow.recipient.id, view.flow.donor.id
+        closeOwner(view.env.owner)
+        ctx.operate(recipientId, donorId)
+    end
+
+    local function buildList(env, column, rows, rowHeight, fontSize, view)
+        view.rows = {}
+        for i = 1, rows do
+            local row = newButton(env, "", nil, rowHeight, COLOR.row, COLOR.rowHover, nil, fontSize)
+            column:AddChildToVerticalBox(row.widget):SetPadding(margin(0, 2))
+            view.rows[i] = row
+        end
+    end
+
+    local function renderList(view, list, onPick, rows)
+        local flow = view.flow
+        local pages = pageCount(list, rows)
+        flow.page = math.min(math.max(1, flow.page), pages)
+        for i, row in ipairs(view.rows) do
+            local pal = list[(flow.page - 1) * rows + i]
+            if pal then
+                setEntry(row, palLine(pal), function() onPick(pal) end, true)
+            else
+                setEntry(row, "", nil, false)
+            end
+        end
+        setEntry(view.prev, "< Prev", function() flow.page = flow.page - 1; view.render() end, flow.page > 1)
+        setEntry(view.next, "Next >", function() flow.page = flow.page + 1; view.render() end, flow.page < pages)
+        view.page:SetText(FText(string.format("Page %d / %d", flow.page, pages)))
+    end
+
+    local function hideList(view)
+        for _, row in ipairs(view.rows) do setEntry(row, "", nil, false) end
+        setEntry(view.prev, "< Prev", nil, false)
+        setEntry(view.next, "Next >", nil, false)
+        view.page:SetText(FText(""))
+    end
+
+    local function buildWindow(owner)
+        local canvas = findIn(treeRoot(owner), "CanvasPanel")
+        if not canvas then error("no canvas in the surgery screen") end
+        local env = environment(owner)
+        local view = { env = env }
+        local column = new("VerticalBox", env.tree)
+        column:AddChildToVerticalBox(newText(env, "TRAIT TRANSPLANTATION TABLE\u{2122}", 26, COLOR.title))
+        view.step = newText(env, "", 17, COLOR.text)
+        column:AddChildToVerticalBox(view.step):SetPadding(margin(0, 10, 0, 14))
+        view.summary = newText(env, "", 16, COLOR.text)
+        pcall(function() view.summary:SetAutoWrapText(true) end)
+        column:AddChildToVerticalBox(view.summary):SetPadding(margin(0, 0, 0, 10))
+        buildList(env, column, WINDOW_ROWS, 38, 15, view)
+
+        local nav = new("HorizontalBox", env.tree)
+        view.prev = newButton(env, "< Prev", 110, 36, COLOR.button, COLOR.buttonHover, nil)
+        view.page = newText(env, "", 15, COLOR.muted)
+        view.next = newButton(env, "Next >", 110, 36, COLOR.button, COLOR.buttonHover, nil)
+        view.back = newButton(env, "Back", 120, 36, COLOR.button, COLOR.buttonHover, nil)
+        view.cancel = newButton(env, "Cancel", 120, 36, COLOR.button, COLOR.buttonHover, function() closeOwner(owner) end)
+        view.operate = newButton(env, "Operate", 160, 36, COLOR.operate, COLOR.operateHover, nil)
+        nav:AddChildToHorizontalBox(view.prev.widget)
+        nav:AddChildToHorizontalBox(view.page):SetPadding(margin(14, 8, 14, 0))
+        nav:AddChildToHorizontalBox(view.next.widget)
+        nav:AddChildToHorizontalBox(view.back.widget):SetPadding(margin(40, 0, 0, 0))
+        nav:AddChildToHorizontalBox(view.cancel.widget):SetPadding(margin(10, 0, 0, 0))
+        nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(10, 0, 0, 0))
+        column:AddChildToVerticalBox(nav):SetPadding(margin(0, 14, 0, 0))
+        column:AddChildToVerticalBox(newText(env, "Esc closes the table.", 13, COLOR.muted)):SetPadding(margin(0, 12, 0, 0))
+
+        local panelBack = new("Image", env.tree)
+        paint(panelBack, COLOR.panel)
+        local box = new("Overlay", env.tree)
+        fill(box:AddChildToOverlay(panelBack))
+        box:AddChildToOverlay(column):SetPadding(margin(28))
+        local dim = new("Image", env.tree)
+        paint(dim, COLOR.dim)
+        view.root = new("Overlay", env.tree)
+        fill(view.root:AddChildToOverlay(dim))
+        local boxSlot = view.root:AddChildToOverlay(sized(env, box, 980, nil))
+        boxSlot:SetHorizontalAlignment(CENTER)
+        boxSlot:SetVerticalAlignment(CENTER)
+        local rootSlot = canvas:AddChildToCanvas(view.root)
+        rootSlot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+        rootSlot:SetOffsets(margin(0))
+        rootSlot:SetZOrder(Z_ORDER)
+
+        view.render = function()
+            local flow = view.flow
+            if flow == nil then return end
+            view.summary:SetVisibility(flow.step == "confirm" and VISIBLE or COLLAPSED)
+            setEntry(view.operate, "Operate", function() operateAndClose(view) end, flow.step == "confirm")
+            if flow.step == "confirm" then
+                hideList(view)
+                setEntry(view.back, "Back", function()
+                    flow.step, flow.page, flow.donor = "donor", 1, nil
+                    view.render()
+                end, true)
+                view.step:SetText(FText("Step 3/3: confirm the operation"))
+                view.summary:SetText(FText(ctx.summary(flow.recipient, flow.donor)))
+                return
+            end
+            local list = flow.step == "recipient" and flow.all or flow.donors
+            if flow.step == "recipient" then
+                view.step:SetText(FText(string.format(
+                    "Step 1/3: choose your favourite, the Pal that receives the traits (%d Pals)", #list)))
+            elseif #list == 0 then
+                view.step:SetText(FText("Step 2/3: no other " .. tostring(flow.recipient.characterId)
+                    .. " found in your party or Palbox."))
+            else
+                view.step:SetText(FText(string.format("Step 2/3: choose the donor for %s (%d of the same species)",
+                    ctx.label(flow.recipient), #list)))
+            end
+            renderList(view, list, function(pal)
+                if flow.step == "recipient" then
+                    flow.recipient = pal
+                    flow.donors = ctx.donorsFor(flow.all, pal)
+                    flow.step, flow.page = "donor", 1
+                else
+                    flow.donor = pal
+                    flow.step = "confirm"
+                end
+                view.render()
+            end, WINDOW_ROWS)
+            setEntry(view.back, "Back", function()
+                flow.step, flow.page, flow.recipient, flow.donors = "recipient", 1, nil, nil
+                view.render()
+            end, flow.step == "donor")
+        end
+        return view
+    end
+
+    local function buildPanel(owner, host)
+        local env = environment(owner)
+        local view = { env = env, host = host }
+        local column = new("VerticalBox", env.tree)
+        column:AddChildToVerticalBox(newText(env, "TRAIT TRANSPLANTATION", 20, COLOR.title))
+        view.step = newText(env, "", 15, COLOR.text)
+        pcall(function() view.step:SetAutoWrapText(true) end)
+        column:AddChildToVerticalBox(view.step):SetPadding(margin(0, 6, 0, 10))
+        view.summary = newText(env, "", 14, COLOR.text)
+        pcall(function() view.summary:SetAutoWrapText(true) end)
+        column:AddChildToVerticalBox(view.summary):SetPadding(margin(0, 0, 0, 8))
+        buildList(env, column, PANEL_ROWS, 34, 13, view)
+
+        local nav = new("HorizontalBox", env.tree)
+        view.prev = newButton(env, "<", 50, 32, COLOR.button, COLOR.buttonHover, nil)
+        view.page = newText(env, "", 13, COLOR.muted)
+        view.next = newButton(env, ">", 50, 32, COLOR.button, COLOR.buttonHover, nil)
+        view.back = newButton(env, "Back", 90, 32, COLOR.button, COLOR.buttonHover, nil)
+        view.operate = newButton(env, "Operate", 120, 32, COLOR.operate, COLOR.operateHover, nil)
+        nav:AddChildToHorizontalBox(view.prev.widget)
+        nav:AddChildToHorizontalBox(view.page):SetPadding(margin(10, 7, 10, 0))
+        nav:AddChildToHorizontalBox(view.next.widget)
+        nav:AddChildToHorizontalBox(view.back.widget):SetPadding(margin(20, 0, 0, 0))
+        nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(8, 0, 0, 0))
+        column:AddChildToVerticalBox(nav):SetPadding(margin(0, 10, 0, 0))
+
+        local back = new("Image", env.tree)
+        paint(back, COLOR.panel)
+        view.root = new("Overlay", env.tree)
+        fill(view.root:AddChildToOverlay(back))
+        view.root:AddChildToOverlay(column):SetPadding(margin(18))
+        local slot = host:AddChildToCanvas(view.root)
+        slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+        slot:SetOffsets(margin(0))
+        slot:SetZOrder(Z_ORDER)
+
+        view.render = function()
+            local flow = view.flow
+            if flow == nil then return end
+            view.summary:SetVisibility(flow.step == "confirm" and VISIBLE or COLLAPSED)
+            setEntry(view.operate, "Operate", function() operateAndClose(view) end, flow.step == "confirm")
+            if flow.step == "confirm" then
+                hideList(view)
+                setEntry(view.back, "Back", function()
+                    flow.step, flow.page, flow.donor = "donor", 1, nil
+                    view.render()
+                end, true)
+                view.step:SetText(FText("Confirm the transplant"))
+                view.summary:SetText(FText(ctx.summary(flow.recipient, flow.donor)))
+                return
+            end
+            setEntry(view.back, "Back", nil, false)
+            if #flow.donors == 0 then
+                view.step:SetText(FText("No other " .. tostring(flow.recipient.characterId)
+                    .. " in your party or Palbox to take traits from."))
+            else
+                view.step:SetText(FText(string.format("Choose the donor for %s (%d of the same species)",
+                    ctx.label(flow.recipient), #flow.donors)))
+            end
+            renderList(view, flow.donors, function(pal)
+                flow.donor = pal
+                flow.step = "confirm"
+                view.render()
+            end, PANEL_ROWS)
+        end
+        return view
+    end
+
+    local function hostCanvas(owner)
+        local itemCanvas = property(owner, "Canvas_ItemList")
+        if not itemCanvas then return nil, nil end
+        local canvasClass = native("/Script/UMG.CanvasPanel")
+        local okIs, is = pcall(function() return itemCanvas:IsA(canvasClass) end)
+        if okIs and is then return itemCanvas, itemCanvas end
+        return findIn(itemCanvas, "CanvasPanel"), itemCanvas
+    end
+
+    local function currentRecipient(owner)
+        local handle = property(owner, "CurrentHandle")
+        if not handle then return nil end
+        return ctx.palFromHandle(handle)
+    end
+
+    local function showPanel(owner)
+        local host, visibleArea = hostCanvas(owner)
+        if not host then
+            log("menu: Canvas_ItemList not found on the surgery screen")
+            return false
+        end
+        local recipient = currentRecipient(owner)
+        if not recipient then
+            log("menu: no Pal selected in the surgery screen (CurrentHandle unreadable)")
+            return false
+        end
+        local reuse = panel ~= nil and valid(panel.root) and panel.host ~= nil and valid(panel.host)
+            and panel.host:GetAddress() == host:GetAddress()
+        if not reuse then
+            panel = buildPanel(owner, host)
+        end
+        local all = ctx.collect()
+        panel.flow = { step = "donor", page = 1, recipient = recipient, donors = ctx.donorsFor(all, recipient) }
+        panel.recipientId = recipient.id
+        panel.area = visibleArea
+        panel.root:SetVisibility(VISIBLE)
+        panel.render()
+        log(string.format("menu: donor panel for %s with %d donors", ctx.label(recipient), #panel.flow.donors))
+        return true
+    end
+
+    local function hidePanel()
+        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
+        if panel then panel.flow, panel.recipientId = nil, nil end
+    end
+
+    local function tick()
+        local current = watch
+        if current == nil then return true end
+        local owner = current.owner
+        if not valid(owner) or not isShown(owner) then
+            hidePanel()
+            watch = nil
+            return true
+        end
+        local _, area = hostCanvas(owner)
+        local listShown = area ~= nil and isShown(area)
+        local shown = panel ~= nil and panel.flow ~= nil and valid(panel.root) and isShown(panel.root)
+        if listShown and not shown then
+            local ok, err = pcall(showPanel, owner)
+            if not ok then log("menu: donor panel failed: " .. tostring(err)) end
+        elseif listShown and shown then
+            local recipient = currentRecipient(owner)
+            if recipient and recipient.id ~= panel.recipientId then pcall(showPanel, owner) end
+        elseif not listShown and shown then
+            hidePanel()
+        end
+        return false
+    end
+
+    local function hideGenderTab(owner)
+        local tab = property(owner, "WBP_Buildup_TabButton_Gender")
+        if tab then pcall(function() tab:SetVisibility(COLLAPSED) end) end
+    end
+
+    local SURGERY_CLASSES = {
+        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable.WBP_OperatingTable_C",
+        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable_TabPage.WBP_OperatingTable_TabPage_C",
+        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable_ItemList.WBP_OperatingTable_ItemList_C",
+        "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/Pal/WBP_Menu_PalList.WBP_Menu_PalList_C",
+    }
+    local described = false
+
+    local function describeSurgeryClasses()
+        if described then return end
+        described = true
+        for _, path in ipairs(SURGERY_CLASSES) do
+            local class = native(path)
+            local short = string.match(path, "%.([^.]+)$")
+            if not class then
+                log("discover " .. short .. ": class not loaded")
+            else
+                pcall(function()
+                    class:ForEachProperty(function(prop)
+                        log(string.format("discover %s var %s : %s", short, toString(prop:GetFName()) or "?",
+                            toString(prop:GetClass():GetFName()) or "?"))
+                    end)
+                end)
+                local names = {}
+                pcall(function()
+                    class:ForEachFunction(function(fn)
+                        local name = toString(fn:GetFName()) or "?"
+                        local params = {}
+                        pcall(function()
+                            fn:ForEachProperty(function(prop)
+                                table.insert(params, (toString(prop:GetFName()) or "?") .. ":"
+                                    .. (toString(prop:GetClass():GetFName()) or "?"))
+                            end)
+                        end)
+                        log(string.format("discover %s fn %s(%s)", short, name, table.concat(params, ", ")))
+                        table.insert(names, name)
+                    end)
+                end)
+                for _, name in ipairs(names) do
+                    if not string.find(name, "ExecuteUbergraph", 1, true) and not string.find(name, "Tick", 1, true)
+                        and not string.find(name, "__DelegateSignature", 1, true) then
+                        pcall(RegisterHook, path .. ":" .. name, function()
+                            log("trace " .. short .. ":" .. name)
+                        end)
+                    end
+                end
+            end
+        end
+    end
+
+    function M.attach(owner)
+        if not ensureHooks() then return false end
+        hideGenderTab(owner)
+        if ctx.discoverOnly then
+            pcall(describeSurgeryClasses)
+            log("menu: discovery only, donor panel disabled")
+            return true
+        end
+        if not property(owner, "Canvas_ItemList") then
+            log("menu: the surgery screen has no Canvas_ItemList")
+            return false
+        end
+        local first = watch == nil
+        watch = { owner = owner }
+        if first then
+            LoopAsync(POLL_MS, function()
+                local stop = false
+                ExecuteInGameThread(function()
+                    local ok, result = pcall(tick)
+                    if not ok then log("menu: watch error: " .. tostring(result)) end
+                end)
+                if watch == nil then stop = true end
+                return stop
+            end)
+        end
+        log("menu: attached to the surgery screen")
+        return true
+    end
+
+    function M.openWindow(owner)
+        if not ensureHooks() then return false end
+        local reuse = window ~= nil and valid(window.root) and window.env ~= nil
+            and valid(window.env.owner) and window.env.owner:GetAddress() == owner:GetAddress()
+        if not reuse then
+            local ok, built = pcall(buildWindow, owner)
+            if not ok then
+                log("menu: window build failed: " .. tostring(built))
+                window = nil
+                return false
+            end
+            window = built
+        end
+        local all = ctx.collect()
+        window.flow = { step = "recipient", page = 1, all = all }
+        window.root:SetVisibility(VISIBLE)
+        window.render()
+        log(string.format("menu: window opened with %d Pals", #all))
+        return true
+    end
+
+    return M
+end

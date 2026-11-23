@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.7.0"
+local VERSION = "0.9.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -359,12 +359,9 @@ local function partyHolder(pc)
     return nil
 end
 
-local function readPal(holder, index)
-    local pal = { slot = index }
+local function readPalFromHandle(handle, source, index)
+    local pal = { slot = index, source = source }
     local ok = pcall(function()
-        local slot = holder:GetOtomoIndividualCharacterSlot(index)
-        if not valid(slot) then return end
-        local handle = slot:GetHandle()
         if not valid(handle) then return end
         local parameter = handle:TryGetIndividualParameter()
         if not valid(parameter) then return end
@@ -375,8 +372,82 @@ local function readPal(holder, index)
         pcall(function() pal.id = guidKey(handle:GetIndividualID().InstanceId) end)
         pal.passives = readPassives(parameter)
     end)
-    if not ok or pal.parameter == nil then return nil end
+    if not ok or pal.parameter == nil or pal.characterId == nil then return nil end
     return pal
+end
+
+local function readPal(holder, index)
+    local okSlot, handle = pcall(function()
+        local slot = holder:GetOtomoIndividualCharacterSlot(index)
+        if not valid(slot) then return nil end
+        return slot:GetHandle()
+    end)
+    if not okSlot then return nil end
+    return readPalFromHandle(handle, "party", index)
+end
+
+local function palboxContainer(pc)
+    local ok, container = pcall(function() return pc.PlayerState.PalStorage.TargetContainer end)
+    if ok and valid(container) then return container end
+    return nil
+end
+
+local function collectPals()
+    local pc = localController()
+    if not valid(pc) then return {}, nil, nil end
+    local list, seen = {}, {}
+    local function add(pal)
+        if pal and pal.id and not seen[pal.id] then
+            seen[pal.id] = true
+            table.insert(list, pal)
+        end
+    end
+    local holder = partyHolder(pc)
+    if holder then
+        local okCount, count = pcall(function() return holder:GetMaxOtomoNum() end)
+        count = (okCount and tonumber(count)) or 5
+        for i = 0, count - 1 do add(readPal(holder, i)) end
+    end
+    local box = palboxContainer(pc)
+    if box then
+        local okNum, num = pcall(function() return box:Num() end)
+        num = (okNum and tonumber(num)) or 0
+        for i = 0, num - 1 do
+            local okHandle, handle = pcall(function()
+                local slot = box:Get(i)
+                if not valid(slot) or slot:IsEmpty() then return nil end
+                return slot:GetHandle()
+            end)
+            if okHandle and handle then add(readPalFromHandle(handle, "palbox", i)) end
+        end
+    else
+        log("collect: Palbox container not found")
+    end
+    log(string.format("collect: %d Pals (party holder %s, Palbox %s)", #list, tostring(holder ~= nil),
+        tostring(box ~= nil)))
+    return list, pc, holder
+end
+
+local function validatePair(recipient, donor)
+    if recipient == nil or donor == nil then return "one of the Pals is no longer in your party or Palbox" end
+    if recipient.passives == nil or donor.passives == nil then return "could not read the traits of both Pals" end
+    if recipient.id ~= nil and recipient.id == donor.id then return "the recipient and the donor are the same Pal" end
+    if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
+        return "species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId)
+    end
+    return nil
+end
+
+local function findPatients(recipientId, donorId)
+    local list, pc, holder = collectPals()
+    local recipient, donor
+    for _, pal in ipairs(list) do
+        if pal.id == recipientId then recipient = pal end
+        if pal.id == donorId then donor = pal end
+    end
+    local problem = validatePair(recipient, donor)
+    if problem then return nil, problem end
+    return { recipient = recipient, donor = donor, controller = pc, holder = holder }
 end
 
 local function label(pal)
@@ -659,9 +730,10 @@ local function refund(fee)
 end
 
 local performSwap
+local startOperation
 
 local function finishPaidOperation(expected, goldBefore, fee)
-    local patients, reason = readPatients()
+    local patients, reason = findPatients(expected.recipientId, expected.donorId)
     local w = wallet()
     local goldAfter = w and goldCount(w.inventory) or nil
     log(string.format("payment: gold %s -> %s (expected %s)", tostring(goldBefore), tostring(goldAfter),
@@ -700,8 +772,12 @@ local function operate()
         tell("Operation cancelled: the party changed since the preview. Interact with the table again.")
         return
     end
-    local expected = { recipientId = armed.recipientId, donorId = armed.donorId }
     armed = nil
+    startOperation(patients)
+end
+
+startOperation = function(patients)
+    local expected = { recipientId = patients.recipient.id, donorId = patients.donor.id }
     runProbe()
 
     local fee = tonumber(config.FEE_GOLD) or 0
@@ -851,11 +927,119 @@ local function scheduleCloseVanillaScreen()
     end
 end
 
+local function sortPals(list)
+    table.sort(list, function(a, b)
+        if (a.source == "party") ~= (b.source == "party") then return a.source == "party" end
+        local sa, sb = speciesKey(a.characterId), speciesKey(b.characterId)
+        if sa ~= sb then return sa < sb end
+        if (a.characterId or "") ~= (b.characterId or "") then return (a.characterId or "") < (b.characterId or "") end
+        return (a.slot or 0) < (b.slot or 0)
+    end)
+    return list
+end
+
+local function donorsFor(all, recipient)
+    local list = {}
+    for _, pal in ipairs(all) do
+        if pal.id ~= recipient.id and speciesKey(pal.characterId) == speciesKey(recipient.characterId) then
+            table.insert(list, pal)
+        end
+    end
+    return list
+end
+
+local function summaryText(recipient, donor)
+    local fee = tonumber(config.FEE_GOLD) or 0
+    local lines = {
+        "Recipient (your favourite): " .. label(recipient),
+        "   now:   " .. traits(recipient.passives),
+        "   after: " .. traits(donor.passives),
+        "",
+        "Donor: " .. label(donor),
+        "   now:   " .. traits(donor.passives),
+        "   after: " .. traits(recipient.passives),
+        "",
+        "Fee: " .. (fee > 0 and (tostring(fee) .. " gold") or "none"),
+    }
+    if config.SIDE_EFFECTS then
+        table.insert(lines, string.format("Side effects on both patients: sanity -%d and %s.", config.SANITY_DROP,
+            config.SICKNESS == "DepressionSprain" and "Depression" or tostring(config.SICKNESS)))
+    end
+    table.insert(lines, "")
+    table.insert(lines, "Medical Disclaimer: your favourite Pal will remain MOSTLY the same Pal.")
+    return table.concat(lines, "\n")
+end
+
+local function operateByIds(recipientId, donorId)
+    local patients, reason = findPatients(recipientId, donorId)
+    if patients == nil then
+        tell("Operation cancelled: " .. tostring(reason) .. ".")
+        return
+    end
+    startOperation(patients)
+end
+
+local menu = require("menu")({
+    log = log,
+    valid = valid,
+    toString = toString,
+    label = label,
+    traits = traits,
+    collect = function() return sortPals((collectPals())) end,
+    donorsFor = donorsFor,
+    summary = summaryText,
+    palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
+    discoverOnly = config.MENU_DISCOVER_ONLY == true,
+    operate = function(recipientId, donorId)
+        ExecuteInGameThread(function()
+            local ok, err = pcall(operateByIds, recipientId, donorId)
+            if not ok then log("operate error: " .. tostring(err)) end
+        end)
+    end,
+})
+
+local function scheduleOpenMenu()
+    local done = false
+    for attempt, delay in ipairs(CLOSE_DELAYS_MS) do
+        ExecuteWithDelay(delay, function()
+            ExecuteInGameThread(function()
+                if done then return end
+                local okFind, list = pcall(FindAllOf, SURGERY_WIDGET_CLASS)
+                for _, widget in ipairs((okFind and list) or {}) do
+                    if not done and valid(widget) and widgetOpen(widget) then
+                        local opener = config.UI_MODE == "window" and menu.openWindow or menu.attach
+                        local okOpen, opened = pcall(opener, widget)
+                        if okOpen and not opened and config.UI_MODE ~= "window" then
+                            log("menu: attaching failed, using the selection window instead")
+                            okOpen, opened = pcall(menu.openWindow, widget)
+                        end
+                        if okOpen and opened then
+                            done = true
+                        else
+                            log("menu could not open: " .. tostring(opened))
+                        end
+                    end
+                end
+                if attempt == #CLOSE_DELAYS_MS and not done then
+                    log("menu: no open surgery screen found, closing it and falling back to chat")
+                    pcall(closeSurgeryWidgets, attempt)
+                    tell("The selection window could not be opened. Details are in UE4SS.log.")
+                end
+            end)
+        end)
+    end
+end
+
 local function onInteract(context)
     local object = context:get()
     if not valid(object) then return end
     local id = modelId(object)
     if id ~= config.TABLE_ID then return end
+    if config.USE_MENU then
+        armed = nil
+        scheduleOpenMenu()
+        return
+    end
     scheduleCloseVanillaScreen()
     local patients, reason = readPatients()
     if patients == nil then
