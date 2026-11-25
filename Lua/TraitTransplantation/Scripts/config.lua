@@ -16,7 +16,7 @@ return {
     CLOSE_VANILLA_SCREEN = true,
     USE_MENU = true,
     UI_MODE = "vanilla",
-    MENU_DISCOVER_ONLY = true,
+    MENU_DISCOVER_ONLY = false,
     PROBE_DISCOVER = false,
     PROBE_LOG = true,
 }

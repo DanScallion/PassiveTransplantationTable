@@ -4,9 +4,7 @@ return function(ctx)
     local BUTTON_CLASS = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalInvisibleButton.WBP_PalInvisibleButton_C"
     local BUTTON_BASE = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalCommonButtonBase.WBP_PalCommonButtonBase_C"
     local WINDOW_ROWS = 10
-    local PANEL_ROWS = 8
     local Z_ORDER = 600
-    local POLL_MS = 150
     local RF_MARK_AS_ROOT_SET = 0x80
 
     local VISIBLE, COLLAPSED, HIT_TEST_INVISIBLE = 0, 1, 3
@@ -369,8 +367,60 @@ return function(ctx)
         return view
     end
 
+    local function chipFrame(host, exclude)
+        local best, bestArea = nil, 0
+        for _, child in ipairs(children(host)) do
+            local info = { name = "?", class = "?" }
+            pcall(function() info.name = toString(child:GetFName()) or "?" end)
+            pcall(function() info.class = toString(child:GetClass():GetFName()) or "?" end)
+            local okLayout = pcall(function()
+                local data = child.Slot.LayoutData
+                info.left, info.top = data.Offsets.Left, data.Offsets.Top
+                info.width, info.height = data.Offsets.Right, data.Offsets.Bottom
+                info.stretch = data.Anchors.Minimum.X ~= data.Anchors.Maximum.X
+                    or data.Anchors.Minimum.Y ~= data.Anchors.Maximum.Y
+            end)
+            log(string.format("menu: chip layer child %s (%s) size=%s x %s stretch=%s", info.name, info.class,
+                tostring(info.width), tostring(info.height), tostring(info.stretch)))
+            local mine = exclude ~= nil and child:GetAddress() == exclude:GetAddress()
+            if okLayout and not mine and not info.stretch and info.width and info.height
+                and info.width >= 200 and info.height >= 200 then
+                local area = info.width * info.height
+                if area > bestArea then best, bestArea = child, area end
+            end
+        end
+        return best
+    end
+
+    local PAL_ROW_CLASS = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/Pal/WBP_Menu_PalList.WBP_Menu_PalList_C"
+    local CLEAR = { R = 0, G = 0, B = 0, A = 0 }
+    local ROW_HOVER = { R = 1, G = 1, B = 1, A = 0.08 }
+
+    local function newPalRow(env, rowClass, pal, action)
+        local palWidget = create(env.owner, rowClass)
+        local bound, err = pcall(function() palWidget:BindFromHandle(pal.handle) end)
+        if not bound then log("menu: BindFromHandle failed for " .. ctx.label(pal) .. ": " .. tostring(err)) end
+        local traitsText = newText(env, ctx.traits(pal.passives), 14, COLOR.text)
+        pcall(function() traitsText:SetAutoWrapText(true) end)
+        local line = new("HorizontalBox", env.tree)
+        line:AddChildToHorizontalBox(sized(env, palWidget, 330, nil))
+        local textSlot = line:AddChildToHorizontalBox(traitsText)
+        textSlot:SetPadding(margin(16, 0, 8, 0))
+        textSlot:SetVerticalAlignment(CENTER)
+        local back = new("Image", env.tree)
+        paint(back, CLEAR)
+        local button = create(env.owner, env.buttonClass)
+        local stack = new("Overlay", env.tree)
+        fill(stack:AddChildToOverlay(back))
+        stack:AddChildToOverlay(line)
+        fill(stack:AddChildToOverlay(button))
+        register(button, { back = back, color = CLEAR, hover = ROW_HOVER, action = action })
+        return stack
+    end
+
     local function buildPanel(owner, host)
         local env = environment(owner)
+        env.palRowClass = loadClass(PAL_ROW_CLASS)
         local view = { env = env, host = host }
         local column = new("VerticalBox", env.tree)
         column:AddChildToVerticalBox(newText(env, "TRAIT TRANSPLANTATION", 20, COLOR.title))
@@ -380,40 +430,62 @@ return function(ctx)
         view.summary = newText(env, "", 14, COLOR.text)
         pcall(function() view.summary:SetAutoWrapText(true) end)
         column:AddChildToVerticalBox(view.summary):SetPadding(margin(0, 0, 0, 8))
-        buildList(env, column, PANEL_ROWS, 34, 13, view)
+        view.scroll = new("ScrollBox", env.tree)
+        local scrollSlot = column:AddChildToVerticalBox(view.scroll)
+        pcall(function() scrollSlot:SetSize({ SizeRule = 1, Value = 1 }) end)
 
         local nav = new("HorizontalBox", env.tree)
-        view.prev = newButton(env, "<", 50, 32, COLOR.button, COLOR.buttonHover, nil)
-        view.page = newText(env, "", 13, COLOR.muted)
-        view.next = newButton(env, ">", 50, 32, COLOR.button, COLOR.buttonHover, nil)
-        view.back = newButton(env, "Back", 90, 32, COLOR.button, COLOR.buttonHover, nil)
-        view.operate = newButton(env, "Operate", 120, 32, COLOR.operate, COLOR.operateHover, nil)
-        nav:AddChildToHorizontalBox(view.prev.widget)
-        nav:AddChildToHorizontalBox(view.page):SetPadding(margin(10, 7, 10, 0))
-        nav:AddChildToHorizontalBox(view.next.widget)
-        nav:AddChildToHorizontalBox(view.back.widget):SetPadding(margin(20, 0, 0, 0))
-        nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(8, 0, 0, 0))
+        view.back = newButton(env, "Back", 110, 34, COLOR.button, COLOR.buttonHover, nil)
+        view.operate = newButton(env, "Operate", 140, 34, COLOR.operate, COLOR.operateHover, nil)
+        nav:AddChildToHorizontalBox(view.back.widget)
+        nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(10, 0, 0, 0))
         column:AddChildToVerticalBox(nav):SetPadding(margin(0, 10, 0, 0))
 
         local back = new("Image", env.tree)
         paint(back, COLOR.panel)
         view.root = new("Overlay", env.tree)
         fill(view.root:AddChildToOverlay(back))
-        view.root:AddChildToOverlay(column):SetPadding(margin(18))
+        fill(view.root:AddChildToOverlay(column)):SetPadding(margin(18))
         local slot = host:AddChildToCanvas(view.root)
-        slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
-        slot:SetOffsets(margin(0))
+        local frame = chipFrame(host, view.root)
+        local placed = false
+        if frame then
+            placed = pcall(function() slot:SetLayout(frame.Slot.LayoutData) end)
+            log("menu: panel placed over " .. tostring(toString(frame:GetFName())) .. (placed and "" or " FAILED"))
+        end
+        if not placed then
+            slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+            slot:SetOffsets(margin(0))
+        end
         slot:SetZOrder(Z_ORDER)
+
+        local function fillDonors()
+            pcall(function() view.scroll:ClearChildren() end)
+            local flow = view.flow
+            for _, pal in ipairs(flow.donors) do
+                local ok, row = pcall(newPalRow, env, env.palRowClass, pal, function()
+                    flow.donor = pal
+                    flow.step = "confirm"
+                    view.render()
+                end)
+                if ok then
+                    pcall(function() view.scroll:AddChild(row):SetPadding(margin(0, 3)) end)
+                else
+                    log("menu: donor row failed: " .. tostring(row))
+                end
+            end
+        end
 
         view.render = function()
             local flow = view.flow
             if flow == nil then return end
-            view.summary:SetVisibility(flow.step == "confirm" and VISIBLE or COLLAPSED)
-            setEntry(view.operate, "Operate", function() operateAndClose(view) end, flow.step == "confirm")
-            if flow.step == "confirm" then
-                hideList(view)
+            local confirm = flow.step == "confirm"
+            view.summary:SetVisibility(confirm and VISIBLE or COLLAPSED)
+            view.scroll:SetVisibility(confirm and COLLAPSED or VISIBLE)
+            setEntry(view.operate, "Operate", function() operateAndClose(view) end, confirm)
+            if confirm then
                 setEntry(view.back, "Back", function()
-                    flow.step, flow.page, flow.donor = "donor", 1, nil
+                    flow.step, flow.donor = "donor", nil
                     view.render()
                 end, true)
                 view.step:SetText(FText("Confirm the transplant"))
@@ -428,11 +500,14 @@ return function(ctx)
                 view.step:SetText(FText(string.format("Choose the donor for %s (%d of the same species)",
                     ctx.label(flow.recipient), #flow.donors)))
             end
-            renderList(view, flow.donors, function(pal)
-                flow.donor = pal
-                flow.step = "confirm"
-                view.render()
-            end, PANEL_ROWS)
+            if not env.palRowClass then
+                log("menu: Pal row class not loaded")
+                return
+            end
+            if flow.filled ~= flow then
+                fillDonors()
+                flow.filled = flow
+            end
         end
         return view
     end
@@ -446,21 +521,17 @@ return function(ctx)
         return findIn(itemCanvas, "CanvasPanel"), itemCanvas
     end
 
-    local function currentRecipient(owner)
-        local handle = property(owner, "CurrentHandle")
-        if not handle then return nil end
-        return ctx.palFromHandle(handle)
+    local SURGERY_SCREEN = "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable.WBP_OperatingTable_C"
+    local screenHooked = false
+
+    local function isAttached(owner)
+        return watch ~= nil and valid(owner) and valid(watch.owner) and owner:GetAddress() == watch.owner:GetAddress()
     end
 
-    local function showPanel(owner)
-        local host, visibleArea = hostCanvas(owner)
+    local function showPanel(owner, recipient)
+        local host = hostCanvas(owner)
         if not host then
             log("menu: Canvas_ItemList not found on the surgery screen")
-            return false
-        end
-        local recipient = currentRecipient(owner)
-        if not recipient then
-            log("menu: no Pal selected in the surgery screen (CurrentHandle unreadable)")
             return false
         end
         local reuse = panel ~= nil and valid(panel.root) and panel.host ~= nil and valid(panel.host)
@@ -468,43 +539,62 @@ return function(ctx)
         if not reuse then
             panel = buildPanel(owner, host)
         end
+        if recipient == nil then
+            panel.flow = { step = "donor", page = 1, recipient = { characterId = "?" }, donors = {} }
+            panel.root:SetVisibility(VISIBLE)
+            panel.render()
+            panel.step:SetText(FText("Click the Pal you want to keep on the left first, then open this list again."))
+            log("menu: chip list opened before a Pal was clicked")
+            return true
+        end
         local all = ctx.collect()
         panel.flow = { step = "donor", page = 1, recipient = recipient, donors = ctx.donorsFor(all, recipient) }
         panel.recipientId = recipient.id
-        panel.area = visibleArea
         panel.root:SetVisibility(VISIBLE)
         panel.render()
         log(string.format("menu: donor panel for %s with %d donors", ctx.label(recipient), #panel.flow.donors))
         return true
     end
 
-    local function hidePanel()
-        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
-        if panel then panel.flow, panel.recipientId = nil, nil end
+    local function onClickPalList(context, handleParam)
+        local owner = context:get()
+        if not isAttached(owner) then return end
+        local okHandle, handle = pcall(function() return handleParam:get() end)
+        if not okHandle or not valid(handle) then
+            log("menu: clicked Pal unreadable")
+            return
+        end
+        local recipient = ctx.palFromHandle(handle)
+        watch.recipient = recipient
+        log("menu: recipient selected " .. (recipient and ctx.label(recipient) or "unreadable"))
+        if recipient and panel and panel.flow and valid(panel.root) and isShown(panel.root) then
+            pcall(showPanel, owner, recipient)
+        end
     end
 
-    local function tick()
-        local current = watch
-        if current == nil then return true end
-        local owner = current.owner
-        if not valid(owner) or not isShown(owner) then
-            hidePanel()
-            watch = nil
-            return true
+    local function onChipListOpened(context)
+        local owner = context:get()
+        if not isAttached(owner) then return end
+        local ok, err = pcall(showPanel, owner, watch.recipient)
+        if not ok then log("menu: donor panel failed: " .. tostring(err)) end
+    end
+
+    local function ensureScreenHooks()
+        if screenHooked then return true end
+        local okClick, errClick = pcall(RegisterHook, SURGERY_SCREEN .. ":On Click Pal List", function(context, handle)
+            local ok, err = pcall(onClickPalList, context, handle)
+            if not ok then log("menu: pal click error: " .. tostring(err)) end
+        end)
+        local okChips, errChips = pcall(RegisterHook, SURGERY_SCREEN .. ":SetupPassiveChangeItem", function(context)
+            local ok, err = pcall(onChipListOpened, context)
+            if not ok then log("menu: chip list error: " .. tostring(err)) end
+        end)
+        if not okClick or not okChips then
+            log("menu: surgery screen hooks failed: " .. tostring(errClick) .. " / " .. tostring(errChips))
+            return false
         end
-        local _, area = hostCanvas(owner)
-        local listShown = area ~= nil and isShown(area)
-        local shown = panel ~= nil and panel.flow ~= nil and valid(panel.root) and isShown(panel.root)
-        if listShown and not shown then
-            local ok, err = pcall(showPanel, owner)
-            if not ok then log("menu: donor panel failed: " .. tostring(err)) end
-        elseif listShown and shown then
-            local recipient = currentRecipient(owner)
-            if recipient and recipient.id ~= panel.recipientId then pcall(showPanel, owner) end
-        elseif not listShown and shown then
-            hidePanel()
-        end
-        return false
+        screenHooked = true
+        return true
     end
 
     local function hideGenderTab(owner)
@@ -574,19 +664,9 @@ return function(ctx)
             log("menu: the surgery screen has no Canvas_ItemList")
             return false
         end
-        local first = watch == nil
+        if not ensureScreenHooks() then return false end
+        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
         watch = { owner = owner }
-        if first then
-            LoopAsync(POLL_MS, function()
-                local stop = false
-                ExecuteInGameThread(function()
-                    local ok, result = pcall(tick)
-                    if not ok then log("menu: watch error: " .. tostring(result)) end
-                end)
-                if watch == nil then stop = true end
-                return stop
-            end)
-        end
         log("menu: attached to the surgery screen")
         return true
     end

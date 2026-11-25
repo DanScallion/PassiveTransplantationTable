@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.9.1"
+local VERSION = "0.10.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
