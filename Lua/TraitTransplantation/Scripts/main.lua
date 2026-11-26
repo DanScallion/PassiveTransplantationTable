@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.10.0"
+local VERSION = "0.11.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -990,6 +990,8 @@ local menu = require("menu")({
     summary = summaryText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
     discoverOnly = config.MENU_DISCOVER_ONLY == true,
+    screenTexts = config.SCREEN_TEXTS,
+    logTextNames = config.LOG_TEXT_NAMES == true,
     operate = function(recipientId, donorId)
         ExecuteInGameThread(function()
             local ok, err = pcall(operateByIds, recipientId, donorId)
@@ -1028,6 +1030,60 @@ local function scheduleOpenMenu()
             end)
         end)
     end
+end
+
+local INDICATOR_CLASS = "/Game/Pal/Blueprint/UI/WBP_PalInteractiveObjectIndicatorCanvas.WBP_PalInteractiveObjectIndicatorCanvas_C"
+local indicatorHooked = false
+local indicatorElapsed = 0
+
+local function focusedObject(canvas)
+    local object = canvas["Interactive Object"]
+    if not valid(object) then
+        local library = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+        object = library:Conv_InterfaceToObject(object)
+    end
+    if valid(object) then return object end
+    return nil
+end
+
+local function focusedIsOurs(object, depth)
+    if not valid(object) or depth > 2 then return false end
+    if modelId(object) == config.TABLE_ID then return true end
+    local okData, id = pcall(function() return toString(object.MapObjectMasterDataId) end)
+    if okData and id == config.TABLE_ID then return true end
+    for _, method in ipairs({ "GetModel", "GetConcreteModel", "GetOwner" }) do
+        local got, nextObject = pcall(function() return object[method](object) end)
+        if got and valid(nextObject) and focusedIsOurs(nextObject, depth + 1) then return true end
+    end
+    return false
+end
+
+local function refreshIndicator(canvas)
+    if not valid(canvas) or not config.PROMPT_TEXTS then return end
+    local okFocus, object = pcall(focusedObject, canvas)
+    if not okFocus or object == nil then return end
+    if not focusedIsOurs(object, 0) then return end
+    menu.replaceTexts(canvas, config.PROMPT_TEXTS, "prompt")
+end
+
+local function installIndicatorHook()
+    if indicatorHooked then return true end
+    if not valid(StaticFindObject(INDICATOR_CLASS)) then return false end
+    local ok, err = pcall(RegisterHook, INDICATOR_CLASS .. ":Tick", function(context, geometry, delta)
+        local okDelta, dt = pcall(function() return delta:get() end)
+        indicatorElapsed = indicatorElapsed + ((okDelta and type(dt) == "number") and dt or 0)
+        if indicatorElapsed < 0.2 then return end
+        indicatorElapsed = 0
+        local okRefresh, refreshError = pcall(refreshIndicator, context:get())
+        if not okRefresh then log("prompt rename error: " .. tostring(refreshError)) end
+    end)
+    if not ok then
+        log("prompt hook failed: " .. tostring(err))
+        return false
+    end
+    indicatorHooked = true
+    log("prompt rename hook installed")
+    return true
 end
 
 local function onInteract(context)
@@ -1085,5 +1141,15 @@ RegisterKeyBind(key, function()
 end)
 
 ExecuteInGameThread(function() pcall(runProbe) end)
+
+ExecuteInGameThread(function()
+    pcall(function() LoadAsset(INDICATOR_CLASS) end)
+    pcall(installIndicatorHook)
+end)
+LoopAsync(2000, function()
+    if indicatorHooked then return true end
+    ExecuteInGameThread(function() pcall(installIndicatorHook) end)
+    return false
+end)
 
 log("v" .. VERSION .. " loaded")

@@ -17,6 +17,18 @@ return {
     USE_MENU = true,
     UI_MODE = "vanilla",
     MENU_DISCOVER_ONLY = false,
+    LOG_TEXT_NAMES = true,
+    PROMPT_TEXTS = {
+        ["Pal Surgery Table"] = "Trait Transplantation Table\u{2122}",
+        ["Surgical Table Menu"] = "Transplant Traits",
+    },
+    SCREEN_TEXTS = {
+        ["Pal Operating Table"] = "Trait Transplantation Table\u{2122}",
+        ["You can perform surgeries to implant passive skills and switch gender."] =
+            "Strap both Pals in, extract every trait from the donor and transplant them into your favourite. It will remain MOSTLY the same Pal.",
+        ["Transfer Passive"] = "Transplant Traits",
+        ["Change which passive?"] = "Click a slot to choose the donor",
+    },
     PROBE_DISCOVER = false,
     PROBE_LOG = true,
 }

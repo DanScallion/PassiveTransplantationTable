@@ -556,6 +556,58 @@ return function(ctx)
         return true
     end
 
+    local function textWidgets(root)
+        local found = {}
+        local classes = {}
+        for _, name in ipairs({ "TextBlock", "RichTextBlock" }) do
+            local class = native("/Script/UMG." .. name)
+            if class then table.insert(classes, class) end
+        end
+        if not valid(root) then return found end
+        local queue, head = { root }, 1
+        while queue[head] ~= nil and head < 4000 do
+            local widget = queue[head]
+            head = head + 1
+            for _, class in ipairs(classes) do
+                local okIs, is = pcall(function() return widget:IsA(class) end)
+                if okIs and is then
+                    table.insert(found, widget)
+                    break
+                end
+            end
+            for _, child in ipairs(children(widget)) do table.insert(queue, child) end
+        end
+        return found
+    end
+
+    local function replaceTexts(root, replacements, tag)
+        local changed = 0
+        for _, widget in ipairs(textWidgets(root)) do
+            local okText, text = pcall(function() return widget:GetText():ToString() end)
+            if okText and type(text) == "string" then
+                local new = replacements[text]
+                if new ~= nil and new ~= text then
+                    if pcall(function() widget:SetText(FText(new)) end) then
+                        changed = changed + 1
+                        if ctx.logTextNames then
+                            log(string.format("text %s: %s -> %s (%s)", tag, text, new,
+                                tostring(toString(widget:GetFName()))))
+                        end
+                    end
+                end
+            end
+        end
+        return changed
+    end
+
+    M.replaceTexts = replaceTexts
+
+    local function renameScreen(owner)
+        if not ctx.screenTexts then return end
+        local root = treeRoot(owner)
+        if root then pcall(replaceTexts, root, ctx.screenTexts, "screen") end
+    end
+
     local function onClickPalList(context, handleParam)
         local owner = context:get()
         if not isAttached(owner) then return end
@@ -566,6 +618,7 @@ return function(ctx)
         end
         local recipient = ctx.palFromHandle(handle)
         watch.recipient = recipient
+        renameScreen(owner)
         log("menu: recipient selected " .. (recipient and ctx.label(recipient) or "unreadable"))
         if recipient and panel and panel.flow and valid(panel.root) and isShown(panel.root) then
             pcall(showPanel, owner, recipient)
@@ -577,6 +630,7 @@ return function(ctx)
         if not isAttached(owner) then return end
         local ok, err = pcall(showPanel, owner, watch.recipient)
         if not ok then log("menu: donor panel failed: " .. tostring(err)) end
+        renameScreen(owner)
     end
 
     local function ensureScreenHooks()
@@ -665,6 +719,7 @@ return function(ctx)
             return false
         end
         if not ensureScreenHooks() then return false end
+        renameScreen(owner)
         if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
         watch = { owner = owner }
         log("menu: attached to the surgery screen")
