@@ -396,15 +396,83 @@ return function(ctx)
     local CLEAR = { R = 0, G = 0, B = 0, A = 0 }
     local ROW_HOVER = { R = 1, G = 1, B = 1, A = 0.08 }
 
+    local PASSIVE_CLASS = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/Pal/WBP_MainMenu_Pal_Skill_Passive.WBP_MainMenu_Pal_Skill_Passive_C"
+    local SETTER_NAMES = { "SetPassiveSkill", "SetupPassiveSkill", "Setup", "SetSkill", "SetPassive", "Set Passive Skill" }
+    local LOCAL_PREFIXES = { "CallFunc_", "K2Node_", "Temp_", "Local" }
+    local passiveSetter = nil
+
+    local function isLocalVariable(name)
+        if name == "ReturnValue" then return true end
+        for _, prefix in ipairs(LOCAL_PREFIXES) do
+            if string.sub(name, 1, #prefix) == prefix then return true end
+        end
+        return false
+    end
+
+    local function findPassiveSetter(class)
+        local functions = {}
+        pcall(function()
+            class:ForEachFunction(function(fn)
+                local name = toString(fn:GetFName()) or "?"
+                local params = {}
+                pcall(function()
+                    fn:ForEachProperty(function(prop)
+                        local pname = toString(prop:GetFName()) or "?"
+                        if not isLocalVariable(pname) then
+                            table.insert(params, { name = pname, class = toString(prop:GetClass():GetFName()) or "?" })
+                        end
+                    end)
+                end)
+                functions[name] = params
+                local shown = {}
+                for _, p in ipairs(params) do table.insert(shown, p.name .. ":" .. p.class) end
+                log("menu: passive tile fn " .. name .. "(" .. table.concat(shown, ", ") .. ")")
+            end)
+        end)
+        for _, name in ipairs(SETTER_NAMES) do
+            local params = functions[name]
+            if params and #params == 1 and params[1].class == "NameProperty" then
+                log("menu: passive tile setter " .. name .. "(" .. params[1].name .. ")")
+                return name
+            end
+        end
+        log("menu: no usable passive tile setter, traits stay as text")
+        return false
+    end
+
+    local function newTraitTiles(env, passives)
+        local class = loadClass(PASSIVE_CLASS)
+        if passiveSetter == nil then passiveSetter = class and findPassiveSetter(class) or false end
+        if not passiveSetter or not class then return nil end
+        local box = new("WrapBox", env.tree)
+        for _, id in ipairs(passives or {}) do
+            local ok, tile = pcall(function()
+                local widget = create(env.owner, class)
+                widget[passiveSetter](widget, FName(id))
+                return widget
+            end)
+            if ok and tile then
+                pcall(function() box:AddChildToWrapBox(tile):SetPadding(margin(2)) end)
+            else
+                log("menu: trait tile failed for " .. tostring(id) .. ": " .. tostring(tile))
+            end
+        end
+        return box
+    end
+
     local function newPalRow(env, rowClass, pal, action)
         local palWidget = create(env.owner, rowClass)
         local bound, err = pcall(function() palWidget:BindFromHandle(pal.handle) end)
         if not bound then log("menu: BindFromHandle failed for " .. ctx.label(pal) .. ": " .. tostring(err)) end
-        local traitsText = newText(env, ctx.traits(pal.passives), 14, COLOR.text)
-        pcall(function() traitsText:SetAutoWrapText(true) end)
+        local okTiles, traitsWidget = pcall(newTraitTiles, env, pal.passives)
+        if not okTiles or traitsWidget == nil then
+            if not okTiles then log("menu: trait tiles failed: " .. tostring(traitsWidget)) end
+            traitsWidget = newText(env, ctx.traits(pal.passives), 14, COLOR.text)
+            pcall(function() traitsWidget:SetAutoWrapText(true) end)
+        end
         local line = new("HorizontalBox", env.tree)
         line:AddChildToHorizontalBox(sized(env, palWidget, 330, nil))
-        local textSlot = line:AddChildToHorizontalBox(traitsText)
+        local textSlot = line:AddChildToHorizontalBox(traitsWidget)
         textSlot:SetPadding(margin(16, 0, 8, 0))
         textSlot:SetVerticalAlignment(CENTER)
         local back = new("Image", env.tree)
@@ -564,6 +632,7 @@ return function(ctx)
             if class then table.insert(classes, class) end
         end
         if not valid(root) then return found end
+        local userWidgetClass = native("/Script/UMG.UserWidget")
         local queue, head = { root }, 1
         while queue[head] ~= nil and head < 4000 do
             local widget = queue[head]
@@ -576,6 +645,13 @@ return function(ctx)
                 end
             end
             for _, child in ipairs(children(widget)) do table.insert(queue, child) end
+            if userWidgetClass then
+                local okUser, isUser = pcall(function() return widget:IsA(userWidgetClass) end)
+                if okUser and isUser then
+                    local inner = treeRoot(widget)
+                    if inner then table.insert(queue, inner) end
+                end
+            end
         end
         return found
     end

@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.11.0"
+local VERSION = "0.13.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -462,6 +462,107 @@ local function traits(list)
     return "[" .. table.concat(list, ", ") .. "]"
 end
 
+local LOCALIZERS = { trait = "GetPassiveSkillName", species = "GetLocalizedCharacterName" }
+local localizers = nil
+local localized = { trait = {}, species = {} }
+
+local function findLocalizer(functionName)
+    local found = {}
+    local okList, list = pcall(FindObjects, 20, "Function", functionName, 0, 0, false)
+    if okList and type(list) == "table" then
+        for _, fn in ipairs(list) do table.insert(found, fn) end
+    end
+    if #found == 0 then
+        local okOne, fn = pcall(FindObject, "Function", functionName)
+        if okOne and valid(fn) then table.insert(found, fn) end
+    end
+    for _, fn in ipairs(found) do
+        local okName, full = pcall(function() return fn:GetFullName() end)
+        local classPath = okName and string.match(full, "^%S+%s+(.-):[^:]+$") or nil
+        local package, class = nil, nil
+        if classPath then package, class = string.match(classPath, "^(.*)%.([^.]+)$") end
+        local params = {}
+        pcall(function()
+            fn:ForEachProperty(function(prop)
+                table.insert(params, { name = toString(prop:GetFName()) or "?",
+                    class = toString(prop:GetClass():GetFName()) or "?" })
+            end)
+        end)
+        local usable, returnsText = true, false
+        for _, p in ipairs(params) do
+            if p.name == "ReturnValue" then
+                returnsText = p.class == "TextProperty" or p.class == "StrProperty"
+            elseif p.class ~= "NameProperty" and not (p.class == "ObjectProperty" and p.name == "WorldContextObject") then
+                usable = false
+            end
+        end
+        usable = usable and returnsText and package ~= nil
+        log(string.format("localizer %s: %s %s -> %s", functionName, tostring(full), describe(params),
+            usable and "usable" or "not usable"))
+        if usable then
+            local cdo = StaticFindObject(package .. ".Default__" .. class)
+            if valid(cdo) then return { object = cdo, name = functionName, params = params } end
+            log("localizer " .. functionName .. ": default object not found")
+        end
+    end
+    return nil
+end
+
+local function localize(kind, id)
+    if id == nil or id == "" then return id end
+    local cache = localized[kind]
+    if cache[id] ~= nil then return cache[id] end
+    if localizers == nil then
+        localizers = {}
+        for key, functionName in pairs(LOCALIZERS) do
+            local okFind, found = pcall(findLocalizer, functionName)
+            localizers[key] = okFind and found or false
+        end
+    end
+    local localizer = localizers[kind]
+    local result = id
+    if localizer then
+        local args = {}
+        for _, p in ipairs(localizer.params) do
+            if p.name ~= "ReturnValue" then
+                if p.class == "NameProperty" then
+                    table.insert(args, FName(id))
+                else
+                    table.insert(args, localController())
+                end
+            end
+        end
+        local ok, value = pcall(function()
+            return localizer.object[localizer.name](localizer.object, table.unpack(args))
+        end)
+        local text = ok and toString(value) or nil
+        if text and text ~= "" then
+            result = text
+        else
+            log(string.format("localizer %s(%s) gave nothing: %s", localizer.name, id, tostring(value)))
+        end
+    end
+    cache[id] = result
+    return result
+end
+
+local function displayLabel(pal)
+    local id = pal.characterId or "?"
+    local base = string.gsub(id, "^BOSS_", "")
+    local name = localize("species", base) or id
+    if base ~= id then name = name .. " (alpha)" end
+    if pal.nickname and pal.nickname ~= "" then name = pal.nickname .. " (" .. name .. ")" end
+    return name
+end
+
+local function displayTraits(list)
+    if list == nil then return "?" end
+    if #list == 0 then return "-" end
+    local names = {}
+    for _, id in ipairs(list) do table.insert(names, localize("trait", id) or id) end
+    return table.concat(names, ", ")
+end
+
 local function readPatients()
     local pc = localController()
     if not valid(pc) then return nil, "player controller unavailable" end
@@ -859,7 +960,8 @@ performSwap = function(patients)
             or " Side effects could not be applied to both patients; details are in UE4SS.log."
     end
     tell(string.format("Transplant complete. %s now has %s; %s now has %s.%s",
-        label(patients.recipient), traits(recipientAfter), label(patients.donor), traits(donorAfter), effects))
+        displayLabel(patients.recipient), displayTraits(recipientAfter), displayLabel(patients.donor),
+        displayTraits(donorAfter), effects))
     return true
 end
 
@@ -951,13 +1053,13 @@ end
 local function summaryText(recipient, donor)
     local fee = tonumber(config.FEE_GOLD) or 0
     local lines = {
-        "Recipient (your favourite): " .. label(recipient),
-        "   now:   " .. traits(recipient.passives),
-        "   after: " .. traits(donor.passives),
+        "Recipient (your favourite): " .. displayLabel(recipient),
+        "   now:   " .. displayTraits(recipient.passives),
+        "   after: " .. displayTraits(donor.passives),
         "",
-        "Donor: " .. label(donor),
-        "   now:   " .. traits(donor.passives),
-        "   after: " .. traits(recipient.passives),
+        "Donor: " .. displayLabel(donor),
+        "   now:   " .. displayTraits(donor.passives),
+        "   after: " .. displayTraits(recipient.passives),
         "",
         "Fee: " .. (fee > 0 and (tostring(fee) .. " gold") or "none"),
     }
@@ -983,8 +1085,8 @@ local menu = require("menu")({
     log = log,
     valid = valid,
     toString = toString,
-    label = label,
-    traits = traits,
+    label = displayLabel,
+    traits = displayTraits,
     collect = function() return sortPals((collectPals())) end,
     donorsFor = donorsFor,
     summary = summaryText,
@@ -1035,6 +1137,7 @@ end
 local INDICATOR_CLASS = "/Game/Pal/Blueprint/UI/WBP_PalInteractiveObjectIndicatorCanvas.WBP_PalInteractiveObjectIndicatorCanvas_C"
 local indicatorHooked = false
 local indicatorElapsed = 0
+local promptSeen = false
 
 local function focusedObject(canvas)
     local object = canvas["Interactive Object"]
@@ -1063,7 +1166,11 @@ local function refreshIndicator(canvas)
     local okFocus, object = pcall(focusedObject, canvas)
     if not okFocus or object == nil then return end
     if not focusedIsOurs(object, 0) then return end
-    menu.replaceTexts(canvas, config.PROMPT_TEXTS, "prompt")
+    local changed = menu.replaceTexts(canvas, config.PROMPT_TEXTS, "prompt")
+    if not promptSeen then
+        promptSeen = true
+        log("prompt: looking at our table, " .. tostring(changed) .. " text(s) replaced")
+    end
 end
 
 local function installIndicatorHook()
