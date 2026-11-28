@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "0.13.1"
+local VERSION = "0.14.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -491,7 +491,10 @@ local function findLocalizer(functionName)
         local usable, returnsText = true, false
         for _, p in ipairs(params) do
             if p.name == "ReturnValue" then
-                returnsText = p.class == "TextProperty" or p.class == "StrProperty"
+                returnsText = returnsText or p.class == "TextProperty" or p.class == "StrProperty"
+            elseif p.class == "TextProperty" and string.lower(string.sub(p.name, 1, 3)) == "out" then
+                returnsText = true
+                p.out = true
             elseif p.class ~= "NameProperty" and not (p.class == "ObjectProperty" and p.name == "WorldContextObject") then
                 usable = false
             end
@@ -510,6 +513,7 @@ end
 
 local function localize(kind, id)
     if id == nil or id == "" then return id end
+    if not config.LOCALIZE_NAMES then return id end
     local cache = localized[kind]
     if cache[id] ~= nil then return cache[id] end
     if localizers == nil then
@@ -522,10 +526,13 @@ local function localize(kind, id)
     local localizer = localizers[kind]
     local result = id
     if localizer then
-        local args = {}
+        local args, outTable = {}, nil
         for _, p in ipairs(localizer.params) do
             if p.name ~= "ReturnValue" then
-                if p.class == "NameProperty" then
+                if p.out then
+                    outTable = {}
+                    table.insert(args, outTable)
+                elseif p.class == "NameProperty" then
                     table.insert(args, FName(id))
                 else
                     table.insert(args, localController())
@@ -535,11 +542,25 @@ local function localize(kind, id)
         local ok, value = pcall(function()
             return localizer.object[localizer.name](localizer.object, table.unpack(args))
         end)
-        local text = ok and toString(value) or nil
+        local text = nil
+        if ok and outTable ~= nil then
+            for key, entry in pairs(outTable) do
+                local candidate = toString(entry)
+                if candidate == nil and type(entry) == "string" then candidate = entry end
+                if not localizer.reported then
+                    log(string.format("localizer %s out[%s] = %s (%s)", localizer.name, tostring(key),
+                        tostring(candidate), type(entry)))
+                end
+                if candidate and candidate ~= "" then text = candidate end
+            end
+            localizer.reported = true
+        elseif ok then
+            text = toString(value)
+        end
         if text and text ~= "" then
             result = text
         else
-            log(string.format("localizer %s(%s) gave nothing: %s", localizer.name, id, tostring(value)))
+            log(string.format("localizer %s(%s) gave nothing: ok=%s %s", localizer.name, id, tostring(ok), tostring(value)))
         end
     end
     cache[id] = result
@@ -959,9 +980,7 @@ performSwap = function(patients)
             and " Side effects: both patients feel a little less like themselves (sanity down, Depression)."
             or " Side effects could not be applied to both patients; details are in UE4SS.log."
     end
-    tell(string.format("Transplant complete. %s now has %s; %s now has %s.%s",
-        displayLabel(patients.recipient), displayTraits(recipientAfter), displayLabel(patients.donor),
-        displayTraits(donorAfter), effects))
+    tell("Transplant complete: the traits of both Pals were swapped." .. effects)
     return true
 end
 
@@ -1072,6 +1091,17 @@ local function summaryText(recipient, donor)
     return table.concat(lines, "\n")
 end
 
+local function costText()
+    local fee = tonumber(config.FEE_GOLD) or 0
+    local lines = { "Fee: " .. (fee > 0 and (tostring(fee) .. " gold") or "none") }
+    if config.SIDE_EFFECTS then
+        table.insert(lines, string.format("Side effects on both patients: sanity -%d and %s.", config.SANITY_DROP,
+            config.SICKNESS == "DepressionSprain" and "Depression" or tostring(config.SICKNESS)))
+    end
+    table.insert(lines, "Medical Disclaimer: your favourite Pal will remain MOSTLY the same Pal.")
+    return table.concat(lines, "\n")
+end
+
 local function operateByIds(recipientId, donorId)
     local patients, reason = findPatients(recipientId, donorId)
     if patients == nil then
@@ -1090,10 +1120,16 @@ local menu = require("menu")({
     collect = function() return sortPals((collectPals())) end,
     donorsFor = donorsFor,
     summary = summaryText,
+    costText = costText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
     discoverOnly = config.MENU_DISCOVER_ONLY == true,
     screenTexts = config.SCREEN_TEXTS,
     logTextNames = config.LOG_TEXT_NAMES == true,
+    traceTiles = config.TRACE_TILES == true,
+    tileWidth = config.TILE_WIDTH,
+    tileHeight = config.TILE_HEIGHT,
+    tileColumns = config.TILE_COLUMNS,
+    palRowWidth = config.PAL_ROW_WIDTH,
     operate = function(recipientId, donorId)
         ExecuteInGameThread(function()
             local ok, err = pcall(operateByIds, recipientId, donorId)

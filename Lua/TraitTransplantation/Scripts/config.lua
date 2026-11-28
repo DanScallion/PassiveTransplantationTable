@@ -18,6 +18,12 @@ return {
     UI_MODE = "vanilla",
     MENU_DISCOVER_ONLY = false,
     LOG_TEXT_NAMES = true,
+    TRACE_TILES = false,
+    TILE_WIDTH = 230,
+    TILE_HEIGHT = 40,
+    TILE_COLUMNS = 2,
+    PAL_ROW_WIDTH = 290,
+    LOCALIZE_NAMES = false,
     PROMPT_TEXTS = {
         ["Pal Surgery Table"] = "Trait Transplantation Table\u{2122}",
         ["Surgical Table Menu"] = "Transplant Traits",

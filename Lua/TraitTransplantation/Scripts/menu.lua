@@ -440,24 +440,88 @@ return function(ctx)
         return false
     end
 
+    local DEFAULT_TILE = { width = 280, height = 42 }
+    local tileSize = nil
+    local tileTraced = false
+    local tileTraceCount = 0
+
+    local function measureTile(owner)
+        if tileSize then return tileSize end
+        local page = property(owner, "WBP_OperatingTable_TabPage")
+        local tile = page and property(page, "WBP_MainMenu_Pal_Skill_Passive")
+        local size = nil
+        if tile then
+            pcall(function()
+                local data = tile.Slot.LayoutData
+                if data.Offsets.Right > 50 and data.Offsets.Bottom > 10 then
+                    size = { width = data.Offsets.Right, height = data.Offsets.Bottom }
+                end
+            end)
+            if size == nil then
+                pcall(function()
+                    local desired = tile:GetDesiredSize()
+                    if desired.X > 50 and desired.Y > 10 then size = { width = desired.X, height = desired.Y } end
+                end)
+            end
+        end
+        tileSize = size or DEFAULT_TILE
+        log(string.format("menu: trait tile size %.0f x %.0f (%s)", tileSize.width, tileSize.height,
+            size and "measured" or "default"))
+        return tileSize
+    end
+
+    local function traceTileEvents()
+        if tileTraced then return end
+        tileTraced = true
+        local class = native(PASSIVE_CLASS)
+        if not class then return end
+        local names = {}
+        pcall(function()
+            class:ForEachFunction(function(fn)
+                local name = toString(fn:GetFName()) or "?"
+                if string.find(name, "AnmEvent_", 1, true) or name == "SetPassiveSkill" or name == "Clear" then
+                    table.insert(names, name)
+                end
+            end)
+        end)
+        for _, name in ipairs(names) do
+            pcall(RegisterHook, PASSIVE_CLASS .. ":" .. name, function(context)
+                if tileTraceCount >= 120 then return end
+                tileTraceCount = tileTraceCount + 1
+                local okAddress, address = pcall(function() return context:get():GetAddress() end)
+                log(string.format("tile trace %s on %s", name, okAddress and string.format("%x", address) or "?"))
+            end)
+        end
+    end
+
     local function newTraitTiles(env, passives)
         local class = loadClass(PASSIVE_CLASS)
         if passiveSetter == nil then passiveSetter = class and findPassiveSetter(class) or false end
         if not passiveSetter or not class then return nil end
-        local box = new("WrapBox", env.tree)
-        for _, id in ipairs(passives or {}) do
+        if ctx.traceTiles then traceTileEvents() end
+        local width = tonumber(ctx.tileWidth) or 230
+        local height = tonumber(ctx.tileHeight) or 40
+        local columns = tonumber(ctx.tileColumns) or 2
+        local grid = new("UniformGridPanel", env.tree)
+        pcall(function() grid:SetSlotPadding(margin(2)) end)
+        for index, id in ipairs(passives or {}) do
             local ok, tile = pcall(function()
                 local widget = create(env.owner, class)
                 widget[passiveSetter](widget, FName(id))
                 return widget
             end)
             if ok and tile then
-                pcall(function() box:AddChildToWrapBox(tile):SetPadding(margin(2)) end)
+                local row = (index - 1) // columns
+                local column = (index - 1) % columns
+                local placed, err = pcall(function()
+                    grid:AddChildToUniformGrid(sized(env, tile, width, height), row, column)
+                end)
+                if not placed then log("menu: trait tile placement failed: " .. tostring(err)) end
             else
                 log("menu: trait tile failed for " .. tostring(id) .. ": " .. tostring(tile))
             end
         end
-        return box
+        return grid
     end
 
     local function newPalRow(env, rowClass, pal, action)
@@ -471,7 +535,7 @@ return function(ctx)
             pcall(function() traitsWidget:SetAutoWrapText(true) end)
         end
         local line = new("HorizontalBox", env.tree)
-        line:AddChildToHorizontalBox(sized(env, palWidget, 330, nil))
+        line:AddChildToHorizontalBox(sized(env, palWidget, tonumber(ctx.palRowWidth) or 290, nil))
         local textSlot = line:AddChildToHorizontalBox(traitsWidget)
         textSlot:SetPadding(margin(16, 0, 8, 0))
         textSlot:SetVerticalAlignment(CENTER)
@@ -527,13 +591,57 @@ return function(ctx)
         end
         slot:SetZOrder(Z_ORDER)
 
+        local function addTo(widget, padding)
+            pcall(function() view.scroll:AddChild(widget):SetPadding(padding or margin(0, 3)) end)
+        end
+
+        local function traitLine(caption, passives)
+            local line = new("HorizontalBox", env.tree)
+            local label = newText(env, caption, 14, COLOR.muted)
+            local labelSlot = line:AddChildToHorizontalBox(sized(env, label, 70, nil))
+            labelSlot:SetVerticalAlignment(CENTER)
+            local okTiles, tiles = pcall(newTraitTiles, env, passives)
+            if not okTiles or tiles == nil then
+                tiles = newText(env, ctx.traits(passives), 14, COLOR.text)
+            end
+            line:AddChildToHorizontalBox(tiles)
+            return line
+        end
+
+        local function palPreview(pal)
+            local widget = create(env.owner, env.palRowClass)
+            local bound, err = pcall(function() widget:BindFromHandle(pal.handle) end)
+            if not bound then log("menu: BindFromHandle failed: " .. tostring(err)) end
+            return sized(env, widget, tonumber(ctx.palRowWidth) or 290, nil)
+        end
+
+        local function fillConfirm()
+            pcall(function() view.scroll:ClearChildren() end)
+            local flow = view.flow
+            for _, part in ipairs({
+                { caption = "Your favourite", pal = flow.recipient, now = flow.recipient.passives, after = flow.donor.passives },
+                { caption = "Donor", pal = flow.donor, now = flow.donor.passives, after = flow.recipient.passives },
+            }) do
+                addTo(newText(env, part.caption, 16, COLOR.title), margin(0, 8, 0, 2))
+                local okPal, preview = pcall(palPreview, part.pal)
+                if okPal then addTo(preview) else log("menu: preview failed: " .. tostring(preview)) end
+                local okNow, nowLine = pcall(traitLine, "now", part.now)
+                if okNow then addTo(nowLine) end
+                local okAfter, afterLine = pcall(traitLine, "after", part.after)
+                if okAfter then addTo(afterLine) end
+            end
+            local cost = newText(env, ctx.costText(), 14, COLOR.text)
+            pcall(function() cost:SetAutoWrapText(true) end)
+            addTo(cost, margin(0, 12, 0, 0))
+        end
+
         local function fillDonors()
             pcall(function() view.scroll:ClearChildren() end)
             local flow = view.flow
             for _, pal in ipairs(flow.donors) do
                 local ok, row = pcall(newPalRow, env, env.palRowClass, pal, function()
                     flow.donor = pal
-                    flow.step = "confirm"
+                    flow.step, flow.filled = "confirm", nil
                     view.render()
                 end)
                 if ok then
@@ -548,33 +656,33 @@ return function(ctx)
             local flow = view.flow
             if flow == nil then return end
             local confirm = flow.step == "confirm"
-            view.summary:SetVisibility(confirm and VISIBLE or COLLAPSED)
-            view.scroll:SetVisibility(confirm and COLLAPSED or VISIBLE)
+            view.summary:SetVisibility(COLLAPSED)
             setEntry(view.operate, "Operate", function() operateAndClose(view) end, confirm)
-            if confirm then
-                setEntry(view.back, "Back", function()
-                    flow.step, flow.donor = "donor", nil
-                    view.render()
-                end, true)
-                view.step:SetText(FText("Confirm the transplant"))
-                view.summary:SetText(FText(ctx.summary(flow.recipient, flow.donor)))
-                return
-            end
-            setEntry(view.back, "Back", nil, false)
-            if #flow.donors == 0 then
-                view.step:SetText(FText("No other " .. tostring(flow.recipient.characterId)
-                    .. " in your party or Palbox to take traits from."))
-            else
-                view.step:SetText(FText(string.format("Choose the donor for %s (%d of the same species)",
-                    ctx.label(flow.recipient), #flow.donors)))
-            end
             if not env.palRowClass then
                 log("menu: Pal row class not loaded")
                 return
             end
-            if flow.filled ~= flow then
+            if confirm then
+                setEntry(view.back, "Back", function()
+                    flow.step, flow.donor, flow.filled = "donor", nil, nil
+                    view.render()
+                end, true)
+                view.step:SetText(FText("Confirm the transplant"))
+                if flow.filled ~= "confirm" then
+                    fillConfirm()
+                    flow.filled = "confirm"
+                end
+                return
+            end
+            setEntry(view.back, "Back", nil, false)
+            if #flow.donors == 0 then
+                view.step:SetText(FText("No other Pal of the same species in your party or Palbox to take traits from."))
+            else
+                view.step:SetText(FText(string.format("Choose the donor (%d of the same species)", #flow.donors)))
+            end
+            if flow.filled ~= "donors" then
                 fillDonors()
-                flow.filled = flow
+                flow.filled = "donors"
             end
         end
         return view
