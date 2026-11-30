@@ -1,10 +1,9 @@
 local config = require("config")
 
-local VERSION = "0.14.0"
+local VERSION = "1.0.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
-local armed = nil
 local probe = nil
 
 local function log(message)
@@ -29,10 +28,6 @@ local function toString(value)
     if ok and type(text) == "string" then return text end
     if type(value) == "string" then return value end
     return nil
-end
-
-local function now()
-    return os.time()
 end
 
 local function localController()
@@ -121,15 +116,6 @@ local REFRESH_CALLABLE = {
     "OnRep_IndividualParameter",
 }
 
-local REFRESH_LOG_ONLY = {
-    "SetupPassiveSkills",
-    "UpdateApplyDatabaseToIndividualParameter",
-    "AllResetPassiveSkill",
-    "UpdateCharacterParameter_ServerInternal",
-    "OnUpdateCharacterParameter_ServerInternal",
-    "NaturalUpdateSaveParameter",
-}
-
 local REFRESH_CLASS_TARGETS = {
     PalIndividualCharacterParameter = "parameter",
     PalIndividualCharacterHandle = "handle",
@@ -141,85 +127,6 @@ local REFRESH_CLASS_TARGETS = {
 }
 
 local PER_PAL_TARGETS = { parameter = true, handle = true, parameterComponent = true, actor = true }
-
-local DISCOVER_CLASSES = {
-    "PalIndividualCharacterParameter", "PalIndividualCharacterHandle", "PalCharacterParameterComponent",
-    "PalPassiveSkillComponent", "PalCharacter", "PalPlayerCharacter", "PalPlayerController", "PalPlayerState",
-    "PalOtomoHolderComponentBase", "PalCharacterManager", "PalUtility", "PalPlayerInventoryData",
-    "PalNetworkPlayerComponent", "PalNetworkIndividualComponent", "PalItemContainer",
-}
-
-local DISCOVER_PATTERN = { "sanity", "sick", "money", "consume", "operat", "removeitem", "additem" }
-
-local DISCOVER_OWNERS = {
-    "TriggerBaseCampWorkerSick", "TriggerBaseCampWorkerSickServerInternal", "GetWorkerSick",
-    "AffectSanityValue", "Sanity_Decrease", "SetSanityToBaseCampPal", "RecoverSanityTo", "GetSanityValue",
-    "AddMoney", "RequestCalcMoney", "RequestChangePassiveSkill", "RequestRequestChangePassiveSkill_ServerInternal",
-    "ConsumePassiveSkillChange", "OnOperatingPassiveComplete", "NotifyOperatingPassiveComplete_ToClient",
-}
-
-local function functionDescription(fn)
-    local params = {}
-    pcall(function()
-        fn:ForEachProperty(function(property)
-            table.insert(params, { name = toString(property:GetFName()) or "?",
-                class = toString(property:GetClass():GetFName()) or "?" })
-        end)
-    end)
-    return describe(params)
-end
-
-local DISCOVER_ALL_FUNCTIONS = {
-    PalPlayerInventoryData = true, PalItemContainer = true, PalItemSlot = true,
-    PalNetworkItemComponent = true, PalItemContainerManager = true,
-}
-for _, extra in ipairs({ "PalItemSlot", "PalNetworkItemComponent", "PalItemContainerManager" }) do
-    table.insert(DISCOVER_CLASSES, extra)
-end
-
-local function discover()
-    for _, className in ipairs(DISCOVER_CLASSES) do
-        local class = StaticFindObject("/Script/Pal." .. className)
-        if not valid(class) then
-            log("discover " .. className .. ": class not found")
-        else
-            local found = 0
-            pcall(function()
-                class:ForEachFunction(function(fn)
-                    local name = toString(fn:GetFName()) or "?"
-                    local lower = string.lower(name)
-                    local everything = DISCOVER_ALL_FUNCTIONS[className] == true
-                    for _, word in ipairs(DISCOVER_PATTERN) do
-                        if everything or string.find(lower, word, 1, true) then
-                            found = found + 1
-                            log("discover " .. className .. ":" .. name .. " " .. functionDescription(fn))
-                            break
-                        end
-                    end
-                end)
-            end)
-            log("discover " .. className .. ": " .. found .. " matching functions")
-        end
-    end
-    for _, name in ipairs(DISCOVER_OWNERS) do
-        local ok, list = pcall(FindObjects, 20, "Function", name, 0, 0, false)
-        local owners = {}
-        if ok and type(list) == "table" then
-            for _, fn in ipairs(list) do
-                local okName, full = pcall(function() return fn:GetFullName() end)
-                if okName then table.insert(owners, full) end
-            end
-        end
-        if #owners == 0 then
-            local okOne, fn = pcall(FindObject, "Function", name)
-            if okOne and valid(fn) then
-                local okName, full = pcall(function() return fn:GetFullName() end)
-                if okName then table.insert(owners, full) end
-            end
-        end
-        log("discover owner of " .. name .. ": " .. (#owners > 0 and table.concat(owners, " | ") or "not found"))
-    end
-end
 
 local function runProbe()
     if probe ~= nil then return probe end
@@ -237,14 +144,6 @@ local function runProbe()
         .. " RemovePassiveSkill args=" .. tostring(probe.removeArgs))
 
     probe.refresh = {}
-    for _, name in ipairs(REFRESH_LOG_ONLY) do
-        for className, _ in pairs(REFRESH_CLASS_TARGETS) do
-            local params = functionSignature("/Script/Pal." .. className .. ":" .. name)
-            if params ~= nil and config.PROBE_LOG then
-                log("probe refresh candidate (never called) " .. className .. ":" .. name .. " " .. describe(params))
-            end
-        end
-    end
     for _, name in ipairs(REFRESH_CALLABLE) do
         for className, target in pairs(REFRESH_CLASS_TARGETS) do
             local params = functionSignature("/Script/Pal." .. className .. ":" .. name)
@@ -260,7 +159,6 @@ local function runProbe()
             end
         end
     end
-    if config.PROBE_DISCOVER then pcall(discover) end
     return probe
 end
 
@@ -460,151 +358,6 @@ local function traits(list)
     if list == nil then return "[unreadable]" end
     if #list == 0 then return "[none]" end
     return "[" .. table.concat(list, ", ") .. "]"
-end
-
-local LOCALIZERS = { trait = "GetPassiveSkillName", species = "GetLocalizedCharacterName" }
-local localizers = nil
-local localized = { trait = {}, species = {} }
-
-local function findLocalizer(functionName)
-    local found = {}
-    local okList, list = pcall(FindObjects, 20, "Function", functionName, 0, 0, false)
-    if okList and type(list) == "table" then
-        for _, fn in ipairs(list) do table.insert(found, fn) end
-    end
-    if #found == 0 then
-        local okOne, fn = pcall(FindObject, "Function", functionName)
-        if okOne and valid(fn) then table.insert(found, fn) end
-    end
-    for _, fn in ipairs(found) do
-        local okName, full = pcall(function() return fn:GetFullName() end)
-        local classPath = okName and string.match(full, "^%S+%s+(.-):[^:]+$") or nil
-        local package, class = nil, nil
-        if classPath then package, class = string.match(classPath, "^(.*)%.([^.]+)$") end
-        local params = {}
-        pcall(function()
-            fn:ForEachProperty(function(prop)
-                table.insert(params, { name = toString(prop:GetFName()) or "?",
-                    class = toString(prop:GetClass():GetFName()) or "?" })
-            end)
-        end)
-        local usable, returnsText = true, false
-        for _, p in ipairs(params) do
-            if p.name == "ReturnValue" then
-                returnsText = returnsText or p.class == "TextProperty" or p.class == "StrProperty"
-            elseif p.class == "TextProperty" and string.lower(string.sub(p.name, 1, 3)) == "out" then
-                returnsText = true
-                p.out = true
-            elseif p.class ~= "NameProperty" and not (p.class == "ObjectProperty" and p.name == "WorldContextObject") then
-                usable = false
-            end
-        end
-        usable = usable and returnsText and package ~= nil
-        log(string.format("localizer %s: %s %s -> %s", functionName, tostring(full), describe(params),
-            usable and "usable" or "not usable"))
-        if usable then
-            local cdo = StaticFindObject(package .. ".Default__" .. class)
-            if valid(cdo) then return { object = cdo, name = functionName, params = params } end
-            log("localizer " .. functionName .. ": default object not found")
-        end
-    end
-    return nil
-end
-
-local function localize(kind, id)
-    if id == nil or id == "" then return id end
-    if not config.LOCALIZE_NAMES then return id end
-    local cache = localized[kind]
-    if cache[id] ~= nil then return cache[id] end
-    if localizers == nil then
-        localizers = {}
-        for key, functionName in pairs(LOCALIZERS) do
-            local okFind, found = pcall(findLocalizer, functionName)
-            localizers[key] = okFind and found or false
-        end
-    end
-    local localizer = localizers[kind]
-    local result = id
-    if localizer then
-        local args, outTable = {}, nil
-        for _, p in ipairs(localizer.params) do
-            if p.name ~= "ReturnValue" then
-                if p.out then
-                    outTable = {}
-                    table.insert(args, outTable)
-                elseif p.class == "NameProperty" then
-                    table.insert(args, FName(id))
-                else
-                    table.insert(args, localController())
-                end
-            end
-        end
-        local ok, value = pcall(function()
-            return localizer.object[localizer.name](localizer.object, table.unpack(args))
-        end)
-        local text = nil
-        if ok and outTable ~= nil then
-            for key, entry in pairs(outTable) do
-                local candidate = toString(entry)
-                if candidate == nil and type(entry) == "string" then candidate = entry end
-                if not localizer.reported then
-                    log(string.format("localizer %s out[%s] = %s (%s)", localizer.name, tostring(key),
-                        tostring(candidate), type(entry)))
-                end
-                if candidate and candidate ~= "" then text = candidate end
-            end
-            localizer.reported = true
-        elseif ok then
-            text = toString(value)
-        end
-        if text and text ~= "" then
-            result = text
-        else
-            log(string.format("localizer %s(%s) gave nothing: ok=%s %s", localizer.name, id, tostring(ok), tostring(value)))
-        end
-    end
-    cache[id] = result
-    return result
-end
-
-local function displayLabel(pal)
-    local id = pal.characterId or "?"
-    local base = string.gsub(id, "^BOSS_", "")
-    local name = localize("species", base) or id
-    if base ~= id then name = name .. " (alpha)" end
-    if pal.nickname and pal.nickname ~= "" then name = pal.nickname .. " (" .. name .. ")" end
-    return name
-end
-
-local function displayTraits(list)
-    if list == nil then return "?" end
-    if #list == 0 then return "-" end
-    local names = {}
-    for _, id in ipairs(list) do table.insert(names, localize("trait", id) or id) end
-    return table.concat(names, ", ")
-end
-
-local function readPatients()
-    local pc = localController()
-    if not valid(pc) then return nil, "player controller unavailable" end
-    local holder = partyHolder(pc)
-    if holder == nil then return nil, "party not found for the current player" end
-    local recipient = readPal(holder, config.RECIPIENT_SLOT)
-    local donor = readPal(holder, config.DONOR_SLOT)
-    if recipient == nil or donor == nil then
-        return nil, string.format("put the recipient in party slot %d and the donor in slot %d",
-            config.RECIPIENT_SLOT + 1, config.DONOR_SLOT + 1)
-    end
-    if recipient.passives == nil or donor.passives == nil then
-        return nil, "could not read the traits of both Pals"
-    end
-    if recipient.id ~= nil and recipient.id == donor.id then
-        return nil, "the recipient and the donor are the same Pal"
-    end
-    if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
-        return nil, "species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId)
-    end
-    return { recipient = recipient, donor = donor, controller = pc, holder = holder }
 end
 
 local function writeWithFunctions(parameter, current, target)
@@ -877,27 +630,6 @@ local function finishPaidOperation(expected, goldBefore, fee)
     end
 end
 
-local function operate()
-    if armed == nil or now() > armed.expires then
-        armed = nil
-        tell("Interact with the Trait Transplantation Table first.")
-        return
-    end
-    local patients, reason = readPatients()
-    if patients == nil then
-        armed = nil
-        tell("Operation cancelled: " .. reason .. ".")
-        return
-    end
-    if patients.recipient.id ~= armed.recipientId or patients.donor.id ~= armed.donorId then
-        armed = nil
-        tell("Operation cancelled: the party changed since the preview. Interact with the table again.")
-        return
-    end
-    armed = nil
-    startOperation(patients)
-end
-
 startOperation = function(patients)
     local expected = { recipientId = patients.recipient.id, donorId = patients.donor.id }
     runProbe()
@@ -1031,23 +763,6 @@ local function closeSurgeryWidgets(attempt)
     return closed
 end
 
-local function scheduleCloseVanillaScreen()
-    if not config.CLOSE_VANILLA_SCREEN then return end
-    local done = false
-    for attempt, delay in ipairs(CLOSE_DELAYS_MS) do
-        ExecuteWithDelay(delay, function()
-            ExecuteInGameThread(function()
-                if done then return end
-                local ok, closed = pcall(closeSurgeryWidgets, attempt)
-                if ok and closed then done = true end
-                if attempt == #CLOSE_DELAYS_MS and not done then
-                    log("no open vanilla surgery screen found to close")
-                end
-            end)
-        end)
-    end
-end
-
 local function sortPals(list)
     table.sort(list, function(a, b)
         if (a.source == "party") ~= (b.source == "party") then return a.source == "party" end
@@ -1067,28 +782,6 @@ local function donorsFor(all, recipient)
         end
     end
     return list
-end
-
-local function summaryText(recipient, donor)
-    local fee = tonumber(config.FEE_GOLD) or 0
-    local lines = {
-        "Recipient (your favourite): " .. displayLabel(recipient),
-        "   now:   " .. displayTraits(recipient.passives),
-        "   after: " .. displayTraits(donor.passives),
-        "",
-        "Donor: " .. displayLabel(donor),
-        "   now:   " .. displayTraits(donor.passives),
-        "   after: " .. displayTraits(recipient.passives),
-        "",
-        "Fee: " .. (fee > 0 and (tostring(fee) .. " gold") or "none"),
-    }
-    if config.SIDE_EFFECTS then
-        table.insert(lines, string.format("Side effects on both patients: sanity -%d and %s.", config.SANITY_DROP,
-            config.SICKNESS == "DepressionSprain" and "Depression" or tostring(config.SICKNESS)))
-    end
-    table.insert(lines, "")
-    table.insert(lines, "Medical Disclaimer: your favourite Pal will remain MOSTLY the same Pal.")
-    return table.concat(lines, "\n")
 end
 
 local function costText()
@@ -1115,17 +808,14 @@ local menu = require("menu")({
     log = log,
     valid = valid,
     toString = toString,
-    label = displayLabel,
-    traits = displayTraits,
+    label = label,
+    traits = traits,
     collect = function() return sortPals((collectPals())) end,
     donorsFor = donorsFor,
-    summary = summaryText,
     costText = costText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
-    discoverOnly = config.MENU_DISCOVER_ONLY == true,
     screenTexts = config.SCREEN_TEXTS,
     logTextNames = config.LOG_TEXT_NAMES == true,
-    traceTiles = config.TRACE_TILES == true,
     tileWidth = config.TILE_WIDTH,
     tileHeight = config.TILE_HEIGHT,
     tileColumns = config.TILE_COLUMNS,
@@ -1147,12 +837,7 @@ local function scheduleOpenMenu()
                 local okFind, list = pcall(FindAllOf, SURGERY_WIDGET_CLASS)
                 for _, widget in ipairs((okFind and list) or {}) do
                     if not done and valid(widget) and widgetOpen(widget) then
-                        local opener = config.UI_MODE == "window" and menu.openWindow or menu.attach
-                        local okOpen, opened = pcall(opener, widget)
-                        if okOpen and not opened and config.UI_MODE ~= "window" then
-                            log("menu: attaching failed, using the selection window instead")
-                            okOpen, opened = pcall(menu.openWindow, widget)
-                        end
+                        local okOpen, opened = pcall(menu.attach, widget)
                         if okOpen and opened then
                             done = true
                         else
@@ -1232,56 +917,18 @@ end
 local function onInteract(context)
     local object = context:get()
     if not valid(object) then return end
-    local id = modelId(object)
-    if id ~= config.TABLE_ID then return end
-    if config.USE_MENU then
-        armed = nil
-        scheduleOpenMenu()
-        return
-    end
-    scheduleCloseVanillaScreen()
-    local patients, reason = readPatients()
-    if patients == nil then
-        armed = nil
-        tell("Trait Transplantation Table: " .. reason .. ".")
-        return
-    end
-    armed = {
-        expires = now() + config.CONFIRM_SECONDS,
-        recipientId = patients.recipient.id,
-        donorId = patients.donor.id,
-    }
-    local fee = tonumber(config.FEE_GOLD) or 0
-    tell(string.format("Recipient %s %s <- donor %s %s. All traits will be swapped%s. Press %s within %d s to operate.",
-        label(patients.recipient), traits(patients.recipient.passives),
-        label(patients.donor), traits(patients.donor.passives),
-        fee > 0 and string.format(" for %d gold", fee) or "",
-        config.CONFIRM_KEY, config.CONFIRM_SECONDS))
+    if modelId(object) ~= config.TABLE_ID then return end
+    scheduleOpenMenu()
 end
 
 RegisterHook("/Script/Engine.PlayerController:ClientRestart", function(context)
     local pc = context:get()
-    if valid(pc) then
-        controller = pc
-        armed = nil
-    end
+    if valid(pc) then controller = pc end
 end)
 
 local hooked, hookError = pcall(RegisterHook, "/Script/Pal.PalMapObjectConcreteModelBase:OnTriggerInteract",
     function(context) pcall(onInteract, context) end)
 if not hooked then log("interaction hook unavailable: " .. tostring(hookError)) end
-
-local key = Key[config.CONFIRM_KEY]
-if key == nil then
-    log("unknown CONFIRM_KEY " .. tostring(config.CONFIRM_KEY) .. ", using F7")
-    key = Key.F7
-end
-RegisterKeyBind(key, function()
-    ExecuteInGameThread(function()
-        local ok, err = pcall(operate)
-        if not ok then log("operate error: " .. tostring(err)) end
-    end)
-end)
 
 ExecuteInGameThread(function() pcall(runProbe) end)
 

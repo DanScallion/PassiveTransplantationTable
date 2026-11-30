@@ -3,7 +3,6 @@ return function(ctx)
 
     local BUTTON_CLASS = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalInvisibleButton.WBP_PalInvisibleButton_C"
     local BUTTON_BASE = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalCommonButtonBase.WBP_PalCommonButtonBase_C"
-    local WINDOW_ROWS = 10
     local Z_ORDER = 600
     local RF_MARK_AS_ROOT_SET = 0x80
 
@@ -28,7 +27,6 @@ return function(ctx)
 
     local buttons = {}
     local hooked = false
-    local window = nil
     local panel = nil
     local watch = nil
 
@@ -219,7 +217,6 @@ return function(ctx)
     end
 
     local function closeOwner(owner)
-        if window and valid(window.root) then pcall(function() window.root:SetVisibility(COLLAPSED) end) end
         if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
         if not valid(owner) then return end
         for _, method in ipairs({ "CloseAction", "Close", "DeactivateWidget" }) do
@@ -227,144 +224,10 @@ return function(ctx)
         end
     end
 
-    local function palLine(pal)
-        local where = pal.source == "party" and "[party] " or ""
-        return string.format("%s%s   %s", where, ctx.label(pal), ctx.traits(pal.passives))
-    end
-
-    local function pageCount(list, rows)
-        return math.max(1, math.ceil(#list / rows))
-    end
-
     local function operateAndClose(view)
         local recipientId, donorId = view.flow.recipient.id, view.flow.donor.id
         closeOwner(view.env.owner)
         ctx.operate(recipientId, donorId)
-    end
-
-    local function buildList(env, column, rows, rowHeight, fontSize, view)
-        view.rows = {}
-        for i = 1, rows do
-            local row = newButton(env, "", nil, rowHeight, COLOR.row, COLOR.rowHover, nil, fontSize)
-            column:AddChildToVerticalBox(row.widget):SetPadding(margin(0, 2))
-            view.rows[i] = row
-        end
-    end
-
-    local function renderList(view, list, onPick, rows)
-        local flow = view.flow
-        local pages = pageCount(list, rows)
-        flow.page = math.min(math.max(1, flow.page), pages)
-        for i, row in ipairs(view.rows) do
-            local pal = list[(flow.page - 1) * rows + i]
-            if pal then
-                setEntry(row, palLine(pal), function() onPick(pal) end, true)
-            else
-                setEntry(row, "", nil, false)
-            end
-        end
-        setEntry(view.prev, "< Prev", function() flow.page = flow.page - 1; view.render() end, flow.page > 1)
-        setEntry(view.next, "Next >", function() flow.page = flow.page + 1; view.render() end, flow.page < pages)
-        view.page:SetText(FText(string.format("Page %d / %d", flow.page, pages)))
-    end
-
-    local function hideList(view)
-        for _, row in ipairs(view.rows) do setEntry(row, "", nil, false) end
-        setEntry(view.prev, "< Prev", nil, false)
-        setEntry(view.next, "Next >", nil, false)
-        view.page:SetText(FText(""))
-    end
-
-    local function buildWindow(owner)
-        local canvas = findIn(treeRoot(owner), "CanvasPanel")
-        if not canvas then error("no canvas in the surgery screen") end
-        local env = environment(owner)
-        local view = { env = env }
-        local column = new("VerticalBox", env.tree)
-        column:AddChildToVerticalBox(newText(env, "TRAIT TRANSPLANTATION TABLE\u{2122}", 26, COLOR.title))
-        view.step = newText(env, "", 17, COLOR.text)
-        column:AddChildToVerticalBox(view.step):SetPadding(margin(0, 10, 0, 14))
-        view.summary = newText(env, "", 16, COLOR.text)
-        pcall(function() view.summary:SetAutoWrapText(true) end)
-        column:AddChildToVerticalBox(view.summary):SetPadding(margin(0, 0, 0, 10))
-        buildList(env, column, WINDOW_ROWS, 38, 15, view)
-
-        local nav = new("HorizontalBox", env.tree)
-        view.prev = newButton(env, "< Prev", 110, 36, COLOR.button, COLOR.buttonHover, nil)
-        view.page = newText(env, "", 15, COLOR.muted)
-        view.next = newButton(env, "Next >", 110, 36, COLOR.button, COLOR.buttonHover, nil)
-        view.back = newButton(env, "Back", 120, 36, COLOR.button, COLOR.buttonHover, nil)
-        view.cancel = newButton(env, "Cancel", 120, 36, COLOR.button, COLOR.buttonHover, function() closeOwner(owner) end)
-        view.operate = newButton(env, "Operate", 160, 36, COLOR.operate, COLOR.operateHover, nil)
-        nav:AddChildToHorizontalBox(view.prev.widget)
-        nav:AddChildToHorizontalBox(view.page):SetPadding(margin(14, 8, 14, 0))
-        nav:AddChildToHorizontalBox(view.next.widget)
-        nav:AddChildToHorizontalBox(view.back.widget):SetPadding(margin(40, 0, 0, 0))
-        nav:AddChildToHorizontalBox(view.cancel.widget):SetPadding(margin(10, 0, 0, 0))
-        nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(10, 0, 0, 0))
-        column:AddChildToVerticalBox(nav):SetPadding(margin(0, 14, 0, 0))
-        column:AddChildToVerticalBox(newText(env, "Esc closes the table.", 13, COLOR.muted)):SetPadding(margin(0, 12, 0, 0))
-
-        local panelBack = new("Image", env.tree)
-        paint(panelBack, COLOR.panel)
-        local box = new("Overlay", env.tree)
-        fill(box:AddChildToOverlay(panelBack))
-        box:AddChildToOverlay(column):SetPadding(margin(28))
-        local dim = new("Image", env.tree)
-        paint(dim, COLOR.dim)
-        view.root = new("Overlay", env.tree)
-        fill(view.root:AddChildToOverlay(dim))
-        local boxSlot = view.root:AddChildToOverlay(sized(env, box, 980, nil))
-        boxSlot:SetHorizontalAlignment(CENTER)
-        boxSlot:SetVerticalAlignment(CENTER)
-        local rootSlot = canvas:AddChildToCanvas(view.root)
-        rootSlot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
-        rootSlot:SetOffsets(margin(0))
-        rootSlot:SetZOrder(Z_ORDER)
-
-        view.render = function()
-            local flow = view.flow
-            if flow == nil then return end
-            view.summary:SetVisibility(flow.step == "confirm" and VISIBLE or COLLAPSED)
-            setEntry(view.operate, "Operate", function() operateAndClose(view) end, flow.step == "confirm")
-            if flow.step == "confirm" then
-                hideList(view)
-                setEntry(view.back, "Back", function()
-                    flow.step, flow.page, flow.donor = "donor", 1, nil
-                    view.render()
-                end, true)
-                view.step:SetText(FText("Step 3/3: confirm the operation"))
-                view.summary:SetText(FText(ctx.summary(flow.recipient, flow.donor)))
-                return
-            end
-            local list = flow.step == "recipient" and flow.all or flow.donors
-            if flow.step == "recipient" then
-                view.step:SetText(FText(string.format(
-                    "Step 1/3: choose your favourite, the Pal that receives the traits (%d Pals)", #list)))
-            elseif #list == 0 then
-                view.step:SetText(FText("Step 2/3: no other " .. tostring(flow.recipient.characterId)
-                    .. " found in your party or Palbox."))
-            else
-                view.step:SetText(FText(string.format("Step 2/3: choose the donor for %s (%d of the same species)",
-                    ctx.label(flow.recipient), #list)))
-            end
-            renderList(view, list, function(pal)
-                if flow.step == "recipient" then
-                    flow.recipient = pal
-                    flow.donors = ctx.donorsFor(flow.all, pal)
-                    flow.step, flow.page = "donor", 1
-                else
-                    flow.donor = pal
-                    flow.step = "confirm"
-                end
-                view.render()
-            end, WINDOW_ROWS)
-            setEntry(view.back, "Back", function()
-                flow.step, flow.page, flow.recipient, flow.donors = "recipient", 1, nil, nil
-                view.render()
-            end, flow.step == "donor")
-        end
-        return view
     end
 
     local function chipFrame(host, exclude)
@@ -424,9 +287,6 @@ return function(ctx)
                     end)
                 end)
                 functions[name] = params
-                local shown = {}
-                for _, p in ipairs(params) do table.insert(shown, p.name .. ":" .. p.class) end
-                log("menu: passive tile fn " .. name .. "(" .. table.concat(shown, ", ") .. ")")
             end)
         end)
         for _, name in ipairs(SETTER_NAMES) do
@@ -440,65 +300,10 @@ return function(ctx)
         return false
     end
 
-    local DEFAULT_TILE = { width = 280, height = 42 }
-    local tileSize = nil
-    local tileTraced = false
-    local tileTraceCount = 0
-
-    local function measureTile(owner)
-        if tileSize then return tileSize end
-        local page = property(owner, "WBP_OperatingTable_TabPage")
-        local tile = page and property(page, "WBP_MainMenu_Pal_Skill_Passive")
-        local size = nil
-        if tile then
-            pcall(function()
-                local data = tile.Slot.LayoutData
-                if data.Offsets.Right > 50 and data.Offsets.Bottom > 10 then
-                    size = { width = data.Offsets.Right, height = data.Offsets.Bottom }
-                end
-            end)
-            if size == nil then
-                pcall(function()
-                    local desired = tile:GetDesiredSize()
-                    if desired.X > 50 and desired.Y > 10 then size = { width = desired.X, height = desired.Y } end
-                end)
-            end
-        end
-        tileSize = size or DEFAULT_TILE
-        log(string.format("menu: trait tile size %.0f x %.0f (%s)", tileSize.width, tileSize.height,
-            size and "measured" or "default"))
-        return tileSize
-    end
-
-    local function traceTileEvents()
-        if tileTraced then return end
-        tileTraced = true
-        local class = native(PASSIVE_CLASS)
-        if not class then return end
-        local names = {}
-        pcall(function()
-            class:ForEachFunction(function(fn)
-                local name = toString(fn:GetFName()) or "?"
-                if string.find(name, "AnmEvent_", 1, true) or name == "SetPassiveSkill" or name == "Clear" then
-                    table.insert(names, name)
-                end
-            end)
-        end)
-        for _, name in ipairs(names) do
-            pcall(RegisterHook, PASSIVE_CLASS .. ":" .. name, function(context)
-                if tileTraceCount >= 120 then return end
-                tileTraceCount = tileTraceCount + 1
-                local okAddress, address = pcall(function() return context:get():GetAddress() end)
-                log(string.format("tile trace %s on %s", name, okAddress and string.format("%x", address) or "?"))
-            end)
-        end
-    end
-
     local function newTraitTiles(env, passives)
         local class = loadClass(PASSIVE_CLASS)
         if passiveSetter == nil then passiveSetter = class and findPassiveSetter(class) or false end
         if not passiveSetter or not class then return nil end
-        if ctx.traceTiles then traceTileEvents() end
         local width = tonumber(ctx.tileWidth) or 230
         local height = tonumber(ctx.tileHeight) or 40
         local columns = tonumber(ctx.tileColumns) or 2
@@ -840,64 +645,9 @@ return function(ctx)
         if tab then pcall(function() tab:SetVisibility(COLLAPSED) end) end
     end
 
-    local SURGERY_CLASSES = {
-        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable.WBP_OperatingTable_C",
-        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable_TabPage.WBP_OperatingTable_TabPage_C",
-        "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable_ItemList.WBP_OperatingTable_ItemList_C",
-        "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/Pal/WBP_Menu_PalList.WBP_Menu_PalList_C",
-    }
-    local described = false
-
-    local function describeSurgeryClasses()
-        if described then return end
-        described = true
-        for _, path in ipairs(SURGERY_CLASSES) do
-            local class = native(path)
-            local short = string.match(path, "%.([^.]+)$")
-            if not class then
-                log("discover " .. short .. ": class not loaded")
-            else
-                pcall(function()
-                    class:ForEachProperty(function(prop)
-                        log(string.format("discover %s var %s : %s", short, toString(prop:GetFName()) or "?",
-                            toString(prop:GetClass():GetFName()) or "?"))
-                    end)
-                end)
-                local names = {}
-                pcall(function()
-                    class:ForEachFunction(function(fn)
-                        local name = toString(fn:GetFName()) or "?"
-                        local params = {}
-                        pcall(function()
-                            fn:ForEachProperty(function(prop)
-                                table.insert(params, (toString(prop:GetFName()) or "?") .. ":"
-                                    .. (toString(prop:GetClass():GetFName()) or "?"))
-                            end)
-                        end)
-                        log(string.format("discover %s fn %s(%s)", short, name, table.concat(params, ", ")))
-                        table.insert(names, name)
-                    end)
-                end)
-                for _, name in ipairs(names) do
-                    if not string.find(name, "ExecuteUbergraph", 1, true) and not string.find(name, "Tick", 1, true)
-                        and not string.find(name, "__DelegateSignature", 1, true) then
-                        pcall(RegisterHook, path .. ":" .. name, function()
-                            log("trace " .. short .. ":" .. name)
-                        end)
-                    end
-                end
-            end
-        end
-    end
-
     function M.attach(owner)
         if not ensureHooks() then return false end
         hideGenderTab(owner)
-        if ctx.discoverOnly then
-            pcall(describeSurgeryClasses)
-            log("menu: discovery only, donor panel disabled")
-            return true
-        end
         if not property(owner, "Canvas_ItemList") then
             log("menu: the surgery screen has no Canvas_ItemList")
             return false
@@ -907,27 +657,6 @@ return function(ctx)
         if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
         watch = { owner = owner }
         log("menu: attached to the surgery screen")
-        return true
-    end
-
-    function M.openWindow(owner)
-        if not ensureHooks() then return false end
-        local reuse = window ~= nil and valid(window.root) and window.env ~= nil
-            and valid(window.env.owner) and window.env.owner:GetAddress() == owner:GetAddress()
-        if not reuse then
-            local ok, built = pcall(buildWindow, owner)
-            if not ok then
-                log("menu: window build failed: " .. tostring(built))
-                window = nil
-                return false
-            end
-            window = built
-        end
-        local all = ctx.collect()
-        window.flow = { step = "recipient", page = 1, all = all }
-        window.root:SetVisibility(VISIBLE)
-        window.render()
-        log(string.format("menu: window opened with %d Pals", #all))
         return true
     end
 
