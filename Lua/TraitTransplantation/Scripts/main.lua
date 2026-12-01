@@ -1,6 +1,6 @@
 local config = require("config")
 
-local VERSION = "1.0.0"
+local VERSION = "1.0.1"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -820,6 +820,7 @@ local menu = require("menu")({
     tileHeight = config.TILE_HEIGHT,
     tileColumns = config.TILE_COLUMNS,
     palRowWidth = config.PAL_ROW_WIDTH,
+    panelWidth = config.PANEL_WIDTH,
     operate = function(recipientId, donorId)
         ExecuteInGameThread(function()
             local ok, err = pcall(operateByIds, recipientId, donorId)

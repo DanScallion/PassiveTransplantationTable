@@ -388,6 +388,13 @@ return function(ctx)
         local placed = false
         if frame then
             placed = pcall(function() slot:SetLayout(frame.Slot.LayoutData) end)
+            local width = tonumber(ctx.panelWidth)
+            if placed and width then
+                pcall(function()
+                    local height = frame.Slot.LayoutData.Offsets.Bottom
+                    slot:SetSize({ X = width, Y = height })
+                end)
+            end
             log("menu: panel placed over " .. tostring(toString(frame:GetFName())) .. (placed and "" or " FAILED"))
         end
         if not placed then
@@ -402,9 +409,10 @@ return function(ctx)
 
         local function traitLine(caption, passives)
             local line = new("HorizontalBox", env.tree)
-            local label = newText(env, caption, 14, COLOR.muted)
-            local labelSlot = line:AddChildToHorizontalBox(sized(env, label, 70, nil))
+            local label = newText(env, caption, 15, COLOR.text)
+            local labelSlot = line:AddChildToHorizontalBox(sized(env, label, 90, nil))
             labelSlot:SetVerticalAlignment(CENTER)
+            labelSlot:SetPadding(margin(12, 0, 0, 0))
             local okTiles, tiles = pcall(newTraitTiles, env, passives)
             if not okTiles or tiles == nil then
                 tiles = newText(env, ctx.traits(passives), 14, COLOR.text)
@@ -427,13 +435,13 @@ return function(ctx)
                 { caption = "Your favourite", pal = flow.recipient, now = flow.recipient.passives, after = flow.donor.passives },
                 { caption = "Donor", pal = flow.donor, now = flow.donor.passives, after = flow.recipient.passives },
             }) do
-                addTo(newText(env, part.caption, 16, COLOR.title), margin(0, 8, 0, 2))
+                addTo(newText(env, part.caption, 17, COLOR.title), margin(0, 12, 0, 4))
                 local okPal, preview = pcall(palPreview, part.pal)
                 if okPal then addTo(preview) else log("menu: preview failed: " .. tostring(preview)) end
-                local okNow, nowLine = pcall(traitLine, "now", part.now)
-                if okNow then addTo(nowLine) end
-                local okAfter, afterLine = pcall(traitLine, "after", part.after)
-                if okAfter then addTo(afterLine) end
+                local okNow, nowLine = pcall(traitLine, "Now:", part.now)
+                if okNow then addTo(nowLine, margin(0, 6, 0, 2)) end
+                local okAfter, afterLine = pcall(traitLine, "After:", part.after)
+                if okAfter then addTo(afterLine, margin(0, 2, 0, 6)) end
             end
             local cost = newText(env, ctx.costText(), 14, COLOR.text)
             pcall(function() cost:SetAutoWrapText(true) end)

@@ -9,10 +9,11 @@ return {
     SICKNESS = "DepressionSprain",
     FEE_GOLD = 50000,
     PAYMENT_CHECK_MS = 1500,
-    TILE_WIDTH = 230,
+    TILE_WIDTH = 260,
     TILE_HEIGHT = 40,
     TILE_COLUMNS = 2,
     PAL_ROW_WIDTH = 290,
+    PANEL_WIDTH = 1000,
     PROMPT_TEXTS = {
         ["Pal Surgery Table"] = "Trait Transplantation Table\u{2122}",
         ["Surgical Table Menu"] = "Transplant Traits",
