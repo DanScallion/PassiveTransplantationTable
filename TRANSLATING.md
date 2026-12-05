@@ -1,4 +1,4 @@
-# Translating Trait Transplantation
+# Translating Passive Transplantation
 
 The mod shows its own texts in English or Polish, picked from the game's language. Other languages are welcome, but only from people who speak them, so please do not send machine translations.
 
@@ -21,6 +21,6 @@ It lists missing lines and wrong placeholders.
 
 ## What does not need translating
 
-The renamed Surgery Table texts are recognised in all 16 game languages from the game's own text files (`vanilla_texts.lua`), and trait and Pal names are drawn by the game itself.
+The renamed Surgery Table texts are recognised in all 16 game languages from the game's own text files (`vanilla_texts.lua`), and passive skill and Pal names are drawn by the game itself.
 
 To force a language regardless of the game setting, set `LANGUAGE = "pl"` (or another code) in `config.lua`; `"auto"` follows the game.

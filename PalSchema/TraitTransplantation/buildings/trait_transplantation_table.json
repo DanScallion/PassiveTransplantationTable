@@ -1,7 +1,7 @@
 {
   "MOD_TraitTransplantation_Table": {
-    "Name": "Trait Transplantation Table™",
-    "Description": "Ever had a Pal that's been with you since the very beginning? Your absolute favourite, but unfortunately cursed with terrible traits?\nGot another Pal of the same species with the perfect traits? Fret not!\n\nIntroducing the Trait Transplantation Table™! Simply strap both Pals in, surgically extract the desirable traits from the donor, and transplant them into your beloved companion!\n\nMedical Disclaimer: Side effects may include mild confusion, personality changes, existential dread, and occasional identity crises. Rest assured, medical studies confirm that your favourite Pal will remain MOSTLY the same Pal.\n\n- Dr. Dan Quackenstein \"Proud Owner of a Medical-Looking Certificate\"",
+    "Name": "Passive Transplantation Table™",
+    "Description": "Ever had a Pal that's been with you since the very beginning? Your absolute favourite, but unfortunately cursed with terrible passives?\nGot another Pal of the same species with the perfect passives? Fret not!\n\nIntroducing the Passive Transplantation Table™! Simply strap both Pals in, surgically extract the desirable passives from the donor, and transplant them into your beloved companion!\n\nMedical Disclaimer: Side effects may include mild confusion, personality changes, existential dread, and occasional identity crises. Rest assured, medical studies confirm that your favourite Pal will remain MOSTLY the same Pal.\n\n- Dr. Dan Quackenstein \"Proud Owner of a Medical-Looking Certificate\"",
     "BlueprintClassName": "BP_BuildObject_OperatingTable",
     "BlueprintClassSoft": "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_OperatingTable.BP_BuildObject_OperatingTable_C",
     "IconTexture": "/Game/Pal/Texture/BuildObject/PNG/T_icon_buildObject_OperatingTable.T_icon_buildObject_OperatingTable",
