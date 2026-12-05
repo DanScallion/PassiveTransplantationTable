@@ -1,5 +1,6 @@
 return {
     TABLE_ID = "MOD_TraitTransplantation_Table",
+    LANGUAGE = "auto",
     SPECIES_PREFIXES_IGNORED = { "BOSS_" },
     CHAT_MESSAGES = true,
     REFRESH_AFTER_SWAP = true,
@@ -14,17 +15,6 @@ return {
     TILE_COLUMNS = 2,
     PAL_ROW_WIDTH = 290,
     PANEL_WIDTH = 1000,
-    PROMPT_TEXTS = {
-        ["Pal Surgery Table"] = "Trait Transplantation Table\u{2122}",
-        ["Surgical Table Menu"] = "Transplant Traits",
-    },
-    SCREEN_TEXTS = {
-        ["Pal Operating Table"] = "Trait Transplantation Table\u{2122}",
-        ["You can perform surgeries to implant passive skills and switch gender."] =
-            "Strap both Pals in, extract every trait from the donor and transplant them into your favourite. It will remain MOSTLY the same Pal.",
-        ["Transfer Passive"] = "Transplant Traits",
-        ["Change which passive?"] = "Click a slot to choose the donor",
-    },
     LOG_TEXT_NAMES = false,
     PROBE_LOG = false,
 }

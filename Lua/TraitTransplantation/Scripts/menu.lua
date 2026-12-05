@@ -360,7 +360,7 @@ return function(ctx)
         env.palRowClass = loadClass(PAL_ROW_CLASS)
         local view = { env = env, host = host }
         local column = new("VerticalBox", env.tree)
-        column:AddChildToVerticalBox(newText(env, "TRAIT TRANSPLANTATION", 20, COLOR.title))
+        column:AddChildToVerticalBox(newText(env, ctx.t("panel_title"), 20, COLOR.title))
         view.step = newText(env, "", 15, COLOR.text)
         pcall(function() view.step:SetAutoWrapText(true) end)
         column:AddChildToVerticalBox(view.step):SetPadding(margin(0, 6, 0, 10))
@@ -372,8 +372,8 @@ return function(ctx)
         pcall(function() scrollSlot:SetSize({ SizeRule = 1, Value = 1 }) end)
 
         local nav = new("HorizontalBox", env.tree)
-        view.back = newButton(env, "Back", 110, 34, COLOR.button, COLOR.buttonHover, nil)
-        view.operate = newButton(env, "Operate", 140, 34, COLOR.operate, COLOR.operateHover, nil)
+        view.back = newButton(env, ctx.t("back"), 110, 34, COLOR.button, COLOR.buttonHover, nil)
+        view.operate = newButton(env, ctx.t("operate"), 140, 34, COLOR.operate, COLOR.operateHover, nil)
         nav:AddChildToHorizontalBox(view.back.widget)
         nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(10, 0, 0, 0))
         column:AddChildToVerticalBox(nav):SetPadding(margin(0, 10, 0, 0))
@@ -432,15 +432,15 @@ return function(ctx)
             pcall(function() view.scroll:ClearChildren() end)
             local flow = view.flow
             for _, part in ipairs({
-                { caption = "Your favourite", pal = flow.recipient, now = flow.recipient.passives, after = flow.donor.passives },
-                { caption = "Donor", pal = flow.donor, now = flow.donor.passives, after = flow.recipient.passives },
+                { caption = ctx.t("caption_recipient"), pal = flow.recipient, now = flow.recipient.passives, after = flow.donor.passives },
+                { caption = ctx.t("caption_donor"), pal = flow.donor, now = flow.donor.passives, after = flow.recipient.passives },
             }) do
                 addTo(newText(env, part.caption, 17, COLOR.title), margin(0, 12, 0, 4))
                 local okPal, preview = pcall(palPreview, part.pal)
                 if okPal then addTo(preview) else log("menu: preview failed: " .. tostring(preview)) end
-                local okNow, nowLine = pcall(traitLine, "Now:", part.now)
+                local okNow, nowLine = pcall(traitLine, ctx.t("now"), part.now)
                 if okNow then addTo(nowLine, margin(0, 6, 0, 2)) end
-                local okAfter, afterLine = pcall(traitLine, "After:", part.after)
+                local okAfter, afterLine = pcall(traitLine, ctx.t("after"), part.after)
                 if okAfter then addTo(afterLine, margin(0, 2, 0, 6)) end
             end
             local cost = newText(env, ctx.costText(), 14, COLOR.text)
@@ -470,28 +470,28 @@ return function(ctx)
             if flow == nil then return end
             local confirm = flow.step == "confirm"
             view.summary:SetVisibility(COLLAPSED)
-            setEntry(view.operate, "Operate", function() operateAndClose(view) end, confirm)
+            setEntry(view.operate, ctx.t("operate"), function() operateAndClose(view) end, confirm)
             if not env.palRowClass then
                 log("menu: Pal row class not loaded")
                 return
             end
             if confirm then
-                setEntry(view.back, "Back", function()
+                setEntry(view.back, ctx.t("back"), function()
                     flow.step, flow.donor, flow.filled = "donor", nil, nil
                     view.render()
                 end, true)
-                view.step:SetText(FText("Confirm the transplant"))
+                view.step:SetText(FText(ctx.t("step_confirm")))
                 if flow.filled ~= "confirm" then
                     fillConfirm()
                     flow.filled = "confirm"
                 end
                 return
             end
-            setEntry(view.back, "Back", nil, false)
+            setEntry(view.back, ctx.t("back"), nil, false)
             if #flow.donors == 0 then
-                view.step:SetText(FText("No other Pal of the same species in your party or Palbox to take traits from."))
+                view.step:SetText(FText(ctx.t("step_no_donor")))
             else
-                view.step:SetText(FText(string.format("Choose the donor (%d of the same species)", #flow.donors)))
+                view.step:SetText(FText(ctx.t("step_choose_donor", #flow.donors)))
             end
             if flow.filled ~= "donors" then
                 fillDonors()
@@ -532,7 +532,7 @@ return function(ctx)
             panel.flow = { step = "donor", page = 1, recipient = { characterId = "?" }, donors = {} }
             panel.root:SetVisibility(VISIBLE)
             panel.render()
-            panel.step:SetText(FText("Click the Pal you want to keep on the left first, then open this list again."))
+            panel.step:SetText(FText(ctx.t("step_click_first")))
             log("menu: chip list opened before a Pal was clicked")
             return true
         end
@@ -600,9 +600,8 @@ return function(ctx)
     M.replaceTexts = replaceTexts
 
     local function renameScreen(owner)
-        if not ctx.screenTexts then return end
         local root = treeRoot(owner)
-        if root then pcall(replaceTexts, root, ctx.screenTexts, "screen") end
+        if root then pcall(replaceTexts, root, ctx.screenTexts(), "screen") end
     end
 
     local function onClickPalList(context, handleParam)
@@ -655,6 +654,7 @@ return function(ctx)
 
     function M.attach(owner)
         if not ensureHooks() then return false end
+        pcall(ctx.selectLanguage)
         hideGenderTab(owner)
         if not property(owner, "Canvas_ItemList") then
             log("menu: the surgery screen has no Canvas_ItemList")

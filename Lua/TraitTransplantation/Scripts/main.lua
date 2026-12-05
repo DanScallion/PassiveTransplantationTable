@@ -1,6 +1,7 @@
 local config = require("config")
+local vanillaTexts = require("vanilla_texts")
 
-local VERSION = "1.0.1"
+local VERSION = "1.1.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -43,6 +44,25 @@ local function localController()
         end
     end
     return nil
+end
+
+local i18n = require("i18n")(config, log)
+local t = i18n.t
+
+local function renameMap(pairs_)
+    local map = {}
+    for vanillaKey, ourKey in pairs(pairs_) do
+        for _, text in pairs(vanillaTexts[vanillaKey] or {}) do map[text] = t(ourKey) end
+    end
+    return map
+end
+
+local promptTexts, screenTexts = {}, {}
+
+local function selectLanguage()
+    pcall(i18n.select)
+    promptTexts = renameMap({ table_name = "table_name", prompt_action = "prompt_action" })
+    screenTexts = renameMap({ screen_title = "table_name", screen_info = "screen_info", tab = "tab", slot_hint = "slot_hint" })
 end
 
 local function tell(message)
@@ -327,11 +347,12 @@ local function collectPals()
 end
 
 local function validatePair(recipient, donor)
-    if recipient == nil or donor == nil then return "one of the Pals is no longer in your party or Palbox" end
-    if recipient.passives == nil or donor.passives == nil then return "could not read the traits of both Pals" end
-    if recipient.id ~= nil and recipient.id == donor.id then return "the recipient and the donor are the same Pal" end
+    if recipient == nil or donor == nil then return t("reason_missing") end
+    if recipient.passives == nil or donor.passives == nil then return t("reason_traits") end
+    if recipient.id ~= nil and recipient.id == donor.id then return t("reason_same") end
     if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
-        return "species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId)
+        log("species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId))
+        return t("reason_species")
     end
     return nil
 end
@@ -601,32 +622,65 @@ local function refund(fee)
     local after = goldCount(w.inventory)
     log(string.format("refund %d: %s, gold %s -> %s", fee, ok and "sent" or ("error " .. tostring(err)),
         tostring(before), tostring(after)))
-    return ok and before ~= nil and after == before + fee
+    return ok and before ~= nil and after ~= nil and after - before >= fee
 end
 
 local performSwap
 local startOperation
 
 local function finishPaidOperation(expected, goldBefore, fee)
-    local patients, reason = findPatients(expected.recipientId, expected.donorId)
-    local w = wallet()
-    local goldAfter = w and goldCount(w.inventory) or nil
-    log(string.format("payment: gold %s -> %s (expected %s)", tostring(goldBefore), tostring(goldAfter),
-        tostring(goldBefore - fee)))
-    if goldAfter == nil or goldAfter > goldBefore - fee then
-        if goldAfter ~= nil and goldAfter < goldBefore then refund(goldBefore - goldAfter) end
-        tell("Operation cancelled: the fee could not be taken, so nothing was changed. Details are in UE4SS.log.")
-        return
+    local progress = { swapped = false }
+    local refunded = false
+
+    local function paidSoFar()
+        local w = wallet()
+        local now = w and goldCount(w.inventory) or nil
+        if now == nil then return nil end
+        return math.max(0, math.min(fee, goldBefore - now)), now
     end
-    if patients == nil or patients.recipient.id ~= expected.recipientId or patients.donor.id ~= expected.donorId then
-        local refunded = refund(fee)
-        tell("Operation cancelled: " .. (reason or "the party changed during payment") .. "."
-            .. (refunded and " Your fee was refunded." or " The refund did not verify; check your gold and UE4SS.log."))
-        return
+
+    local function giveBack(amount, why)
+        if refunded or amount == nil or amount <= 0 then return true end
+        refunded = true
+        local ok = refund(amount)
+        if not ok then
+            log(string.format("REFUND OWED: %d gold (%s)", amount, why))
+        end
+        return ok
     end
-    if not performSwap(patients) then
-        local refunded = refund(fee)
-        tell(refunded and "Your fee was refunded." or "The refund did not verify; check your gold and UE4SS.log.")
+
+    local function refundNote(ok)
+        return ok and t("refunded") or t("refund_unverified")
+    end
+
+    local ok, err = pcall(function()
+        local paid, goldAfter = paidSoFar()
+        log(string.format("payment: gold %s -> %s (expected %s)", tostring(goldBefore), tostring(goldAfter),
+            tostring(goldBefore - fee)))
+        if paid == nil or paid < fee then
+            local back = giveBack(paid, "fee only partly taken")
+            tell(t("cancelled_no_fee") .. ((paid or 0) > 0 and refundNote(back) or ""))
+            return
+        end
+        local patients, reason = findPatients(expected.recipientId, expected.donorId)
+        if patients == nil or patients.recipient.id ~= expected.recipientId or patients.donor.id ~= expected.donorId then
+            tell(t("cancelled", reason or t("reason_party_changed"))
+                .. refundNote(giveBack(fee, "patients changed after payment")))
+            return
+        end
+        if not performSwap(patients, progress) and not progress.swapped then
+            tell(refundNote(giveBack(fee, "swap failed after payment")))
+        end
+    end)
+    if not ok then
+        log("finish error: " .. tostring(err))
+        if progress.swapped then
+            tell(t("swapped_then_error"))
+            return
+        end
+        local paid = paidSoFar()
+        local back = giveBack(paid == nil and fee or paid, "error after payment: " .. tostring(err))
+        tell(t("failed_after_payment") .. refundNote(back))
     end
 end
 
@@ -641,26 +695,27 @@ startOperation = function(patients)
     end
     local w, walletError = wallet()
     if w == nil then
-        tell("Operation cancelled: could not read your gold (" .. tostring(walletError) .. ").")
+        log("wallet unavailable: " .. tostring(walletError))
+        tell(t("cancelled_gold_unreadable"))
         return
     end
     local goldBefore = goldCount(w.inventory)
     if goldBefore == nil then
-        tell("Operation cancelled: could not read your gold.")
+        tell(t("cancelled_gold_unreadable"))
         return
     end
     if goldBefore < fee then
-        tell(string.format("Operation cancelled: the fee is %d gold and you have %d.", fee, goldBefore))
+        tell(t("cancelled_not_enough_gold", fee, goldBefore))
         return
     end
     if not sendPayment(w, fee) then
         local w2 = wallet()
         local now2 = w2 and goldCount(w2.inventory) or nil
         if now2 ~= nil and now2 < goldBefore then refund(goldBefore - now2) end
-        tell("Operation cancelled: the fee could not be taken, so nothing was changed. Details are in UE4SS.log.")
+        tell(t("cancelled_no_fee"))
         return
     end
-    tell(string.format("Fee of %d gold paid. Operating...", fee))
+    tell(t("fee_paid", fee))
     ExecuteWithDelay(config.PAYMENT_CHECK_MS, function()
         ExecuteInGameThread(function()
             local ok, err = pcall(finishPaidOperation, expected, goldBefore, fee)
@@ -669,7 +724,7 @@ startOperation = function(patients)
     end)
 end
 
-performSwap = function(patients)
+performSwap = function(patients, progress)
     local recipientBefore = patients.recipient.passives
     local donorBefore = patients.donor.passives
     log("operate: recipient " .. label(patients.recipient) .. " " .. traits(recipientBefore)
@@ -678,17 +733,17 @@ performSwap = function(patients)
     local okRecipient, howRecipient = writeTraits(patients.recipient, donorBefore)
     if not okRecipient then
         writeTraits(patients.recipient, recipientBefore)
-        tell("Operation failed, nothing changed. Details are in UE4SS.log.")
+        tell(t("failed_nothing_changed"))
         return false
     end
     local okDonor, howDonor = writeTraits(patients.donor, recipientBefore)
     if not okDonor then
         local restored = writeTraits(patients.recipient, recipientBefore)
         writeTraits(patients.donor, donorBefore)
-        tell(restored and "Operation failed and was rolled back. Details are in UE4SS.log."
-            or "Operation failed and the rollback did not verify. Check both Pals; details are in UE4SS.log.")
+        tell(restored and t("failed_rolled_back") or t("failed_rollback_unverified"))
         return false
     end
+    if progress then progress.swapped = true end
     refreshEffects(patients, donorBefore, recipientBefore)
 
     local recipientAfter = readPassives(patients.recipient.parameter)
@@ -700,7 +755,7 @@ performSwap = function(patients)
         writeTraits(patients.donor, recipientBefore)
         recipientAfter = readPassives(patients.recipient.parameter)
         donorAfter = readPassives(patients.donor.parameter)
-        tell("Warning: the stat refresh changed traits; they were written again. Check both Pals and UE4SS.log.")
+        tell(t("refresh_changed_traits"))
     end
     log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
         tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
@@ -709,10 +764,10 @@ performSwap = function(patients)
         local okRecipientEffects = applySideEffects(patients.recipient, "recipient")
         local okDonorEffects = applySideEffects(patients.donor, "donor")
         effects = (okRecipientEffects and okDonorEffects)
-            and " Side effects: both patients feel a little less like themselves (sanity down, Depression)."
-            or " Side effects could not be applied to both patients; details are in UE4SS.log."
+            and t("side_effects_applied")
+            or t("side_effects_failed")
     end
-    tell("Transplant complete: the traits of both Pals were swapped." .. effects)
+    tell(t("complete") .. effects)
     return true
 end
 
@@ -786,19 +841,19 @@ end
 
 local function costText()
     local fee = tonumber(config.FEE_GOLD) or 0
-    local lines = { "Fee: " .. (fee > 0 and (tostring(fee) .. " gold") or "none") }
+    local lines = { t("fee_line", fee > 0 and t("fee_gold", fee) or t("fee_none")) }
     if config.SIDE_EFFECTS then
-        table.insert(lines, string.format("Side effects on both patients: sanity -%d and %s.", config.SANITY_DROP,
-            config.SICKNESS == "DepressionSprain" and "Depression" or tostring(config.SICKNESS)))
+        table.insert(lines, t("side_effects_line", config.SANITY_DROP,
+            config.SICKNESS == "DepressionSprain" and t("sickness_depression") or tostring(config.SICKNESS)))
     end
-    table.insert(lines, "Medical Disclaimer: your favourite Pal will remain MOSTLY the same Pal.")
+    table.insert(lines, t("disclaimer"))
     return table.concat(lines, "\n")
 end
 
 local function operateByIds(recipientId, donorId)
     local patients, reason = findPatients(recipientId, donorId)
     if patients == nil then
-        tell("Operation cancelled: " .. tostring(reason) .. ".")
+        tell(t("cancelled", tostring(reason)))
         return
     end
     startOperation(patients)
@@ -814,7 +869,9 @@ local menu = require("menu")({
     donorsFor = donorsFor,
     costText = costText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
-    screenTexts = config.SCREEN_TEXTS,
+    screenTexts = function() return screenTexts end,
+    t = t,
+    selectLanguage = selectLanguage,
     logTextNames = config.LOG_TEXT_NAMES == true,
     tileWidth = config.TILE_WIDTH,
     tileHeight = config.TILE_HEIGHT,
@@ -849,7 +906,7 @@ local function scheduleOpenMenu()
                 if attempt == #CLOSE_DELAYS_MS and not done then
                     log("menu: no open surgery screen found, closing it and falling back to chat")
                     pcall(closeSurgeryWidgets, attempt)
-                    tell("The selection window could not be opened. Details are in UE4SS.log.")
+                    tell(t("window_failed"))
                 end
             end)
         end)
@@ -884,11 +941,11 @@ local function focusedIsOurs(object, depth)
 end
 
 local function refreshIndicator(canvas)
-    if not valid(canvas) or not config.PROMPT_TEXTS then return end
+    if not valid(canvas) then return end
     local okFocus, object = pcall(focusedObject, canvas)
     if not okFocus or object == nil then return end
     if not focusedIsOurs(object, 0) then return end
-    local changed = menu.replaceTexts(canvas, config.PROMPT_TEXTS, "prompt")
+    local changed = menu.replaceTexts(canvas, promptTexts, "prompt")
     if not promptSeen then
         promptSeen = true
         log("prompt: looking at our table, " .. tostring(changed) .. " text(s) replaced")
@@ -932,6 +989,7 @@ local hooked, hookError = pcall(RegisterHook, "/Script/Pal.PalMapObjectConcreteM
 if not hooked then log("interaction hook unavailable: " .. tostring(hookError)) end
 
 ExecuteInGameThread(function() pcall(runProbe) end)
+ExecuteInGameThread(selectLanguage)
 
 ExecuteInGameThread(function()
     pcall(function() LoadAsset(INDICATOR_CLASS) end)
