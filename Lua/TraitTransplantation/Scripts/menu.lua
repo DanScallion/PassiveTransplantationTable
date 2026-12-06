@@ -8,6 +8,7 @@ return function(ctx)
 
     local VISIBLE, COLLAPSED, HIT_TEST_INVISIBLE = 0, 1, 3
     local FILL, LEFT, CENTER = 0, 1, 2
+    local NAV_LEFT, NAV_RIGHT, NAV_UP, NAV_DOWN = 0, 1, 2, 3
 
     local COLOR = {
         dim = { R = 0, G = 0, B = 0, A = 0.92 },
@@ -143,7 +144,8 @@ return function(ctx)
     local function register(button, entry)
         entry.button = button
         entry.name = button:GetFullName()
-        buttons[button:GetAddress()] = entry
+        entry.address = button:GetAddress()
+        buttons[entry.address] = entry
         return entry
     end
 
@@ -183,12 +185,30 @@ return function(ctx)
         return true
     end
 
+    local function setFocusable(widget)
+        if not valid(widget) then return false end
+        local ok = pcall(function() widget:SetIsFocusable(true) end)
+        if not ok then ok = pcall(function() widget:SetFocusable(true) end) end
+        return ok
+    end
+
+    local function setNavigation(fromEntry, direction, toEntry)
+        if not fromEntry or not toEntry or not valid(fromEntry.button) or not valid(toEntry.button) then return false end
+        return pcall(function() fromEntry.button:SetNavigationRuleExplicit(direction, toEntry.button) end)
+    end
+
+    local function focusEntry(entry)
+        if not entry or not valid(entry.button) then return false end
+        return pcall(function() entry.button:SetFocus() end)
+    end
+
     local function newButton(env, label, width, height, color, hover, action, size)
         local back = new("Image", env.tree)
         paint(back, color)
         local text = newText(env, label, size or 16, COLOR.text)
         text:SetVisibility(HIT_TEST_INVISIBLE)
         local button = create(env.owner, env.buttonClass)
+        setFocusable(button)
         local stack = new("Overlay", env.tree)
         fill(stack:AddChildToOverlay(back))
         local textSlot = stack:AddChildToOverlay(text)
@@ -313,6 +333,7 @@ return function(ctx)
             local ok, tile = pcall(function()
                 local widget = create(env.owner, class)
                 widget[passiveSetter](widget, FName(id))
+                widget:SetVisibility(HIT_TEST_INVISIBLE)
                 return widget
             end)
             if ok and tile then
@@ -333,6 +354,7 @@ return function(ctx)
         local palWidget = create(env.owner, rowClass)
         local bound, err = pcall(function() palWidget:BindFromHandle(pal.handle) end)
         if not bound then log("menu: BindFromHandle failed for " .. ctx.label(pal) .. ": " .. tostring(err)) end
+        pcall(function() palWidget:SetVisibility(HIT_TEST_INVISIBLE) end)
         local okTiles, traitsWidget = pcall(newTraitTiles, env, pal.passives)
         if not okTiles or traitsWidget == nil then
             if not okTiles then log("menu: trait tiles failed: " .. tostring(traitsWidget)) end
@@ -347,18 +369,19 @@ return function(ctx)
         local back = new("Image", env.tree)
         paint(back, CLEAR)
         local button = create(env.owner, env.buttonClass)
+        setFocusable(button)
         local stack = new("Overlay", env.tree)
         fill(stack:AddChildToOverlay(back))
         stack:AddChildToOverlay(line)
         fill(stack:AddChildToOverlay(button))
-        register(button, { back = back, color = CLEAR, hover = ROW_HOVER, action = action })
-        return stack
+        local entry = register(button, { back = back, color = CLEAR, hover = ROW_HOVER, action = action })
+        return stack, entry
     end
 
     local function buildPanel(owner, host)
         local env = environment(owner)
         env.palRowClass = loadClass(PAL_ROW_CLASS)
-        local view = { env = env, host = host }
+        local view = { env = env, host = host, donorButtons = {} }
         local column = new("VerticalBox", env.tree)
         column:AddChildToVerticalBox(newText(env, ctx.t("panel_title"), 20, COLOR.title))
         view.step = newText(env, "", 15, COLOR.text)
@@ -425,10 +448,19 @@ return function(ctx)
             local widget = create(env.owner, env.palRowClass)
             local bound, err = pcall(function() widget:BindFromHandle(pal.handle) end)
             if not bound then log("menu: BindFromHandle failed: " .. tostring(err)) end
+            pcall(function() widget:SetVisibility(HIT_TEST_INVISIBLE) end)
             return sized(env, widget, tonumber(ctx.palRowWidth) or 290, nil)
         end
 
+        local function clearDonorButtons()
+            for _, entry in ipairs(view.donorButtons) do
+                if buttons[entry.address] == entry then buttons[entry.address] = nil end
+            end
+            view.donorButtons = {}
+        end
+
         local function fillConfirm()
+            clearDonorButtons()
             pcall(function() view.scroll:ClearChildren() end)
             local flow = view.flow
             for _, part in ipairs({
@@ -449,20 +481,56 @@ return function(ctx)
         end
 
         local function fillDonors()
+            clearDonorButtons()
             pcall(function() view.scroll:ClearChildren() end)
             local flow = view.flow
             for _, pal in ipairs(flow.donors) do
-                local ok, row = pcall(newPalRow, env, env.palRowClass, pal, function()
+                local ok, row, entry = pcall(newPalRow, env, env.palRowClass, pal, function()
                     flow.donor = pal
+                    flow.focusDonorId = pal.id
                     flow.step, flow.filled = "confirm", nil
+                    flow.focusAfterRender = true
                     view.render()
                 end)
                 if ok then
+                    entry.palId = pal.id
+                    table.insert(view.donorButtons, entry)
                     pcall(function() view.scroll:AddChild(row):SetPadding(margin(0, 3)) end)
                 else
                     log("menu: donor row failed: " .. tostring(row))
                 end
             end
+        end
+
+        local function configureNavigation(confirm)
+            if confirm then
+                setNavigation(view.back, NAV_LEFT, view.operate)
+                setNavigation(view.back, NAV_RIGHT, view.operate)
+                setNavigation(view.operate, NAV_LEFT, view.back)
+                setNavigation(view.operate, NAV_RIGHT, view.back)
+                setNavigation(view.back, NAV_UP, view.back)
+                setNavigation(view.back, NAV_DOWN, view.operate)
+                setNavigation(view.operate, NAV_UP, view.back)
+                setNavigation(view.operate, NAV_DOWN, view.operate)
+                return
+            end
+            for index, entry in ipairs(view.donorButtons) do
+                local above = view.donorButtons[index - 1] or view.donorButtons[#view.donorButtons]
+                local below = view.donorButtons[index + 1] or view.donorButtons[1]
+                setNavigation(entry, NAV_UP, above)
+                setNavigation(entry, NAV_DOWN, below)
+                setNavigation(entry, NAV_LEFT, entry)
+                setNavigation(entry, NAV_RIGHT, entry)
+            end
+        end
+
+        local function focusDonorTarget(flow)
+            local target = nil
+            for _, entry in ipairs(view.donorButtons) do
+                if flow.focusDonorId and entry.palId == flow.focusDonorId then target = entry; break end
+            end
+            target = target or view.donorButtons[1]
+            if target then focusEntry(target) end
         end
 
         view.render = function()
@@ -478,12 +546,18 @@ return function(ctx)
             if confirm then
                 setEntry(view.back, ctx.t("back"), function()
                     flow.step, flow.donor, flow.filled = "donor", nil, nil
+                    flow.focusAfterRender = true
                     view.render()
                 end, true)
                 view.step:SetText(FText(ctx.t("step_confirm")))
                 if flow.filled ~= "confirm" then
                     fillConfirm()
                     flow.filled = "confirm"
+                end
+                configureNavigation(true)
+                if flow.focusAfterRender then
+                    flow.focusAfterRender = false
+                    focusEntry(view.back)
                 end
                 return
             end
@@ -496,6 +570,11 @@ return function(ctx)
             if flow.filled ~= "donors" then
                 fillDonors()
                 flow.filled = "donors"
+            end
+            configureNavigation(false)
+            if flow.focusAfterRender then
+                flow.focusAfterRender = false
+                focusDonorTarget(flow)
             end
         end
         return view
@@ -537,7 +616,7 @@ return function(ctx)
             return true
         end
         local all = ctx.collect()
-        panel.flow = { step = "donor", page = 1, recipient = recipient, donors = ctx.donorsFor(all, recipient) }
+        panel.flow = { step = "donor", page = 1, recipient = recipient, donors = ctx.donorsFor(all, recipient), focusAfterRender = true }
         panel.recipientId = recipient.id
         panel.root:SetVisibility(VISIBLE)
         panel.render()
