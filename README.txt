@@ -1,9 +1,15 @@
-Passive Transplantation Table - 1.1.1
+Passive Transplantation Table - 1.1.2
 
-This release continues the 1.1.0 release from commit cda1f5c.
+This release builds on 1.1.1 with a clearer, more compact gamepad interface.
 
 CHANGELOG
 ---------
+1.1.2
+- Keep the donor list readable with full Pal cards and a two-column trait layout.
+- Compact the confirmation review while retaining Pal previews and passive tiles.
+- Align current and resulting trait rows and separate them with a divider.
+- Scroll the donor list to follow gamepad focus.
+
 1.1.1
 - Fix gamepad navigation in donor selection and confirmation menus.
 - Wrap donor focus between the first and last entries and restore focus after Back.

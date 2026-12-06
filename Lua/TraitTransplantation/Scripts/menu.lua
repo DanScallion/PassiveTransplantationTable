@@ -320,13 +320,13 @@ return function(ctx)
         return false
     end
 
-    local function newTraitTiles(env, passives)
+    local function newTraitTiles(env, passives, compact)
         local class = loadClass(PASSIVE_CLASS)
         if passiveSetter == nil then passiveSetter = class and findPassiveSetter(class) or false end
         if not passiveSetter or not class then return nil end
-        local width = tonumber(ctx.tileWidth) or 230
-        local height = tonumber(ctx.tileHeight) or 40
-        local columns = tonumber(ctx.tileColumns) or 2
+        local width = compact and (tonumber(ctx.confirmTileWidth) or 360) or math.max(tonumber(ctx.tileWidth) or 260, 260)
+        local height = compact and (tonumber(ctx.confirmTileHeight) or 40) or math.max(tonumber(ctx.tileHeight) or 40, 40)
+        local columns = compact and (tonumber(ctx.confirmTileColumns) or 1) or math.min(tonumber(ctx.tileColumns) or 2, 2)
         local grid = new("UniformGridPanel", env.tree)
         pcall(function() grid:SetSlotPadding(margin(2)) end)
         for index, id in ipairs(passives or {}) do
@@ -362,7 +362,7 @@ return function(ctx)
             pcall(function() traitsWidget:SetAutoWrapText(true) end)
         end
         local line = new("HorizontalBox", env.tree)
-        line:AddChildToHorizontalBox(sized(env, palWidget, tonumber(ctx.palRowWidth) or 290, nil))
+        line:AddChildToHorizontalBox(sized(env, palWidget, math.max(tonumber(ctx.palRowWidth) or 290, 410), nil))
         local textSlot = line:AddChildToHorizontalBox(traitsWidget)
         textSlot:SetPadding(margin(16, 0, 8, 0))
         textSlot:SetVerticalAlignment(CENTER)
@@ -391,6 +391,7 @@ return function(ctx)
         pcall(function() view.summary:SetAutoWrapText(true) end)
         column:AddChildToVerticalBox(view.summary):SetPadding(margin(0, 0, 0, 8))
         view.scroll = new("ScrollBox", env.tree)
+        pcall(function() view.scroll:SetScrollWhenFocusChanges(1) end)
         local scrollSlot = column:AddChildToVerticalBox(view.scroll)
         pcall(function() scrollSlot:SetSize({ SizeRule = 1, Value = 1 }) end)
 
@@ -432,11 +433,11 @@ return function(ctx)
 
         local function traitLine(caption, passives)
             local line = new("HorizontalBox", env.tree)
-            local label = newText(env, caption, 15, COLOR.text)
-            local labelSlot = line:AddChildToHorizontalBox(sized(env, label, 90, nil))
-            labelSlot:SetVerticalAlignment(CENTER)
-            labelSlot:SetPadding(margin(12, 0, 0, 0))
-            local okTiles, tiles = pcall(newTraitTiles, env, passives)
+            local label = newText(env, caption, 13, COLOR.text)
+            local labelSlot = line:AddChildToHorizontalBox(sized(env, label, 70, nil))
+            labelSlot:SetVerticalAlignment(1)
+            labelSlot:SetPadding(margin(4, 0, 0, 0))
+            local okTiles, tiles = pcall(newTraitTiles, env, passives, true)
             if not okTiles or tiles == nil then
                 tiles = newText(env, ctx.traits(passives), 14, COLOR.text)
             end
@@ -449,7 +450,7 @@ return function(ctx)
             local bound, err = pcall(function() widget:BindFromHandle(pal.handle) end)
             if not bound then log("menu: BindFromHandle failed: " .. tostring(err)) end
             pcall(function() widget:SetVisibility(HIT_TEST_INVISIBLE) end)
-            return sized(env, widget, tonumber(ctx.palRowWidth) or 290, nil)
+            return sized(env, widget, tonumber(ctx.confirmPalRowWidth) or math.min(tonumber(ctx.palRowWidth) or 290, 230), nil)
         end
 
         local function clearDonorButtons()
@@ -463,23 +464,36 @@ return function(ctx)
             clearDonorButtons()
             pcall(function() view.scroll:ClearChildren() end)
             local flow = view.flow
+            local review = new("HorizontalBox", env.tree)
+            local function addSection(section, widget, padding)
+                pcall(function() section:AddChildToVerticalBox(widget):SetPadding(padding or margin(0, 2)) end)
+            end
             for _, part in ipairs({
                 { caption = ctx.t("caption_recipient"), pal = flow.recipient, now = flow.recipient.passives, after = flow.donor.passives },
                 { caption = ctx.t("caption_donor"), pal = flow.donor, now = flow.donor.passives, after = flow.recipient.passives },
             }) do
-                addTo(newText(env, part.caption, 17, COLOR.title), margin(0, 12, 0, 4))
+                local section = new("VerticalBox", env.tree)
+                addSection(section, newText(env, part.caption, 15, COLOR.title), margin(0, 2, 0, 1))
                 local okPal, preview = pcall(palPreview, part.pal)
-                if okPal then addTo(preview) else log("menu: preview failed: " .. tostring(preview)) end
+                if okPal then addSection(section, preview, margin(0, 0, 0, 3)) else log("menu: preview failed: " .. tostring(preview)) end
                 local okNow, nowLine = pcall(traitLine, ctx.t("now"), part.now)
-                if okNow then addTo(nowLine, margin(0, 6, 0, 2)) end
+                if okNow then
+                    addSection(section, nowLine, margin(0, 1, 0, 2))
+                    local divider = new("Image", env.tree)
+                    paint(divider, { R = 0.45, G = 0.5, B = 0.56, A = 0.55 })
+                    addSection(section, sized(env, divider, 440, 1), margin(0, 1, 0, 3))
+                end
                 local okAfter, afterLine = pcall(traitLine, ctx.t("after"), part.after)
-                if okAfter then addTo(afterLine, margin(0, 2, 0, 6)) end
+                if okAfter then addSection(section, afterLine, margin(0, 1, 0, 3)) end
+                local sectionSlot = review:AddChildToHorizontalBox(section)
+                pcall(function() sectionSlot:SetSize({ SizeRule = 1, Value = 1 }) end)
+                pcall(function() sectionSlot:SetPadding(margin(0, 0, 12, 0)) end)
             end
-            local cost = newText(env, ctx.costText(), 14, COLOR.text)
+            addTo(review, margin(0, 2, 0, 3))
+            local cost = newText(env, ctx.costText(), 13, COLOR.text)
             pcall(function() cost:SetAutoWrapText(true) end)
-            addTo(cost, margin(0, 12, 0, 0))
+            addTo(cost, margin(0, 3, 0, 0))
         end
-
         local function fillDonors()
             clearDonorButtons()
             pcall(function() view.scroll:ClearChildren() end)
