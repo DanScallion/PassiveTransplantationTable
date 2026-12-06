@@ -1,7 +1,7 @@
 local config = require("config")
 local vanillaTexts = require("vanilla_texts")
 
-local VERSION = "1.1.1"
+local VERSION = "1.1.2"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
