@@ -1,0 +1,70 @@
+{
+  "meta": {
+    "game": true,
+    "vers": "1.3.0",
+    "auth": "DanScallion",
+    "desc": "Settings for the Trait Transplantation Table. Better Mod Manager takes priority when it is active. In that case, change these settings in Better Mod Manager. When Dek is in charge, Save applies changes in the current session."
+  },
+  "ALLOW_CROSS_SPECIES": {
+    "type": "boolean",
+    "name": "Allow Cross-Species Swaps",
+    "desc": "Allow passive trait swaps between different species.",
+    "init": false,
+    "live": false
+  },
+  "DEBUG_FREE_COSTS": {
+    "type": "boolean",
+    "name": "Debug Free Costs",
+    "desc": "Make surgery and building the table free for testing.",
+    "init": false,
+    "live": false
+  },
+  "FEE_GOLD": {
+    "type": "integer",
+    "name": "Surgery Fee (Gold)",
+    "desc": "Set to zero for free surgery.",
+    "init": 50000,
+    "live": 50000,
+    "opts": {
+      "min": 0,
+      "max": 2147483647,
+      "step": 1
+    }
+  },
+  "BUILD_REFINED_INGOT_COUNT": {
+    "type": "integer",
+    "name": "Refined Ingots",
+    "desc": "Set to zero to remove this material.",
+    "init": 30,
+    "live": 30,
+    "opts": {
+      "min": 0,
+      "max": 2147483647,
+      "step": 1
+    }
+  },
+  "BUILD_HIGH_QUALITY_CLOTH_COUNT": {
+    "type": "integer",
+    "name": "High Quality Cloth",
+    "desc": "Set to zero to remove this material.",
+    "init": 20,
+    "live": 20,
+    "opts": {
+      "min": 0,
+      "max": 2147483647,
+      "step": 1
+    }
+  },
+  "BUILD_CORROSIVE_SOLVENT_COUNT": {
+    "type": "integer",
+    "name": "Corrosive Solvent",
+    "desc": "Set to zero to remove this material.",
+    "init": 10,
+    "live": 10,
+    "opts": {
+      "min": 0,
+      "max": 2147483647,
+      "step": 1
+    }
+  }
+}

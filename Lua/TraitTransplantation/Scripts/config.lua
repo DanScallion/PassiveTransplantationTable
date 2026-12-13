@@ -1,15 +1,18 @@
 return {
     TABLE_ID = "MOD_TraitTransplantation_Table",
     LANGUAGE = "auto",
+    ALLOW_CROSS_SPECIES = false, -- Allow trait swaps between Pals of different species.
     SPECIES_PREFIXES_IGNORED = { "BOSS_" },
     CHAT_MESSAGES = true,
     REFRESH_AFTER_SWAP = true,
-    REFRESH_SETUP_SKILLS = true,
     SIDE_EFFECTS = true,
     SANITY_DROP = 30,
     SICKNESS = "DepressionSprain",
-    FEE_GOLD = 50000,
-    PAYMENT_CHECK_MS = 1500,
+    DEBUG_FREE_COSTS = false, -- Make surgery and table construction free for testing.
+    FEE_GOLD = 50000, -- Gold charged per swap. Set to 0 for free surgery.
+    BUILD_REFINED_INGOT_COUNT = 30, -- Set a build material count to 0 to remove it from the recipe.
+    BUILD_HIGH_QUALITY_CLOTH_COUNT = 20,
+    BUILD_CORROSIVE_SOLVENT_COUNT = 10,
     TILE_WIDTH = 260,
     TILE_HEIGHT = 40,
     TILE_COLUMNS = 2,

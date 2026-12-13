@@ -4,9 +4,11 @@ return function(ctx)
     local BUTTON_CLASS = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalInvisibleButton.WBP_PalInvisibleButton_C"
     local BUTTON_BASE = "/Game/Pal/Blueprint/UI/System/Style/WBP_PalCommonButtonBase.WBP_PalCommonButtonBase_C"
     local Z_ORDER = 600
+    local DONORS_PER_PAGE = 16
+    local CLOSE_CHECK_MS = 100
     local RF_MARK_AS_ROOT_SET = 0x80
 
-    local VISIBLE, COLLAPSED, HIT_TEST_INVISIBLE = 0, 1, 3
+    local VISIBLE, COLLAPSED, HIDDEN, HIT_TEST_INVISIBLE = 0, 1, 2, 3
     local FILL, LEFT, CENTER = 0, 1, 2
     local NAV_LEFT, NAV_RIGHT, NAV_UP, NAV_DOWN = 0, 1, 2, 3
 
@@ -29,6 +31,8 @@ return function(ctx)
     local buttons = {}
     local hooked = false
     local panel = nil
+    local retiredRoot = nil
+    local hiddenGender = nil
     local watch = nil
 
     local function native(path)
@@ -149,6 +153,53 @@ return function(ctx)
         return entry
     end
 
+    local function forgetDonorButtons(view)
+        for _, entry in ipairs(view.donorButtons) do
+            if buttons[entry.address] == entry then buttons[entry.address] = nil end
+        end
+        view.donorButtons = {}
+    end
+
+    local function clearScroll(view)
+        forgetDonorButtons(view)
+        if valid(view.scroll) then pcall(function() view.scroll:ClearChildren() end) end
+    end
+
+    local function retirePanel()
+        if not panel then return end
+        forgetDonorButtons(panel)
+        for _, entry in ipairs({ panel.back, panel.operate, panel.previous, panel.next }) do
+            if buttons[entry.address] == entry then buttons[entry.address] = nil end
+        end
+        retiredRoot = panel.rootId
+        retiredRoot.pickerVisibility = panel.pickerVisibility
+        panel = nil
+    end
+
+    local function findPanelRoot(host, identity)
+        if not host or not identity then return nil end
+        for _, widget in ipairs(children(host)) do
+            if valid(widget) and widget:GetAddress() == identity.address
+                and widget:GetFullName() == identity.name then return widget end
+        end
+        return nil
+    end
+
+    local function restorePickerHost(host, container, previous)
+        if not previous then return end
+        if previous.host ~= nil then host:SetVisibility(previous.host) end
+        if previous.container ~= nil then container:SetVisibility(previous.container) end
+    end
+
+    local function removeRetiredRoot(host, container)
+        local root = findPanelRoot(host, retiredRoot)
+        if root then
+            root:RemoveFromParent()
+            restorePickerHost(host, container, retiredRoot.pickerVisibility)
+        end
+        retiredRoot = nil
+    end
+
     local function entryOf(button)
         if not valid(button) then return nil end
         local entry = buttons[button:GetAddress()]
@@ -192,9 +243,15 @@ return function(ctx)
         return ok
     end
 
+    local navigationWarningLogged = false
     local function setNavigation(fromEntry, direction, toEntry)
         if not fromEntry or not toEntry or not valid(fromEntry.button) or not valid(toEntry.button) then return false end
-        return pcall(function() fromEntry.button:SetNavigationRuleExplicit(direction, toEntry.button) end)
+        local ok, err = pcall(function() fromEntry.button:SetNavigationRuleExplicit(direction, toEntry.button) end)
+        if not ok and not navigationWarningLogged then
+            navigationWarningLogged = true
+            log("menu: explicit gamepad navigation unavailable: " .. tostring(err))
+        end
+        return ok
     end
 
     local function focusEntry(entry)
@@ -236,18 +293,89 @@ return function(ctx)
         return env
     end
 
-    local function closeOwner(owner)
-        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
-        if not valid(owner) then return end
-        for _, method in ipairs({ "CloseAction", "Close", "DeactivateWidget" }) do
-            if pcall(function() owner[method](owner) end) then return end
+    local function hostCanvas(owner)
+        local itemCanvas = property(owner, "Canvas_ItemList")
+        if not itemCanvas then return nil end
+        local canvasClass = native("/Script/UMG.CanvasPanel")
+        local okIs, is = pcall(function() return itemCanvas:IsA(canvasClass) end)
+        if okIs and is then return itemCanvas, itemCanvas end
+        return findIn(itemCanvas, "CanvasPanel"), itemCanvas
+    end
+
+    local function showPicker(view, owner)
+        local host, container = hostCanvas(owner)
+        local root = findPanelRoot(host, view.rootId)
+        if not root then return false end
+        if not view.pickerVisibility then view.pickerVisibility = {} end
+        local function reveal(widget, key)
+            local visibility = widget:GetVisibility()
+            if visibility ~= COLLAPSED and visibility ~= HIDDEN then return end
+            if view.pickerVisibility[key] == nil then view.pickerVisibility[key] = visibility end
+            widget:SetVisibility(VISIBLE)
         end
+        reveal(container, "container")
+        if host:GetAddress() ~= container:GetAddress() then reveal(host, "host") end
+        root:SetVisibility(VISIBLE)
+        return true
+    end
+
+    local function hidePicker(view, owner)
+        local host, container = hostCanvas(owner)
+        local root = findPanelRoot(host, view.rootId)
+        if not root then return false end
+        root:SetVisibility(COLLAPSED)
+        restorePickerHost(host, container, view.pickerVisibility)
+        view.pickerVisibility = nil
+        return true
     end
 
     local function operateAndClose(view)
+        if view.operating or not watch or panel ~= view then return end
+        view.operating = true
+        local session = watch
         local recipientId, donorId = view.flow.recipient.id, view.flow.donor.id
-        closeOwner(view.env.owner)
-        ctx.operate(recipientId, donorId)
+        ExecuteInGameThreadWithDelay(1, function()
+            if watch ~= session or panel ~= view then return end
+            local owner = ctx.findScreen(session.address, session.name)
+            if owner == nil then
+                watch = nil
+                retirePanel()
+                return
+            end
+            local ok, hidden = pcall(hidePicker, view, owner)
+            if not ok or not hidden then
+                view.operating = false
+                ctx.windowFailed("close_failed")
+                return
+            end
+            watch = nil
+
+            local function restore(activeOwner)
+                watch = session
+                view.operating = false
+                pcall(showPicker, view, activeOwner)
+                ctx.windowFailed("close_failed")
+            end
+
+            local function requestClose(activeOwner, afterMethod)
+                local method = ctx.closeScreen(activeOwner, afterMethod)
+                if not method then
+                    restore(activeOwner)
+                    return
+                end
+                ExecuteInGameThreadWithDelay(CLOSE_CHECK_MS, function()
+                    if watch ~= nil or panel ~= view then return end
+                    local active = ctx.findScreen(session.address, session.name, true)
+                    if active then
+                        requestClose(active, method)
+                    else
+                        retirePanel()
+                        ctx.operate(recipientId, donorId)
+                    end
+                end)
+            end
+            requestClose(owner)
+        end)
     end
 
     local function chipFrame(host, exclude)
@@ -354,8 +482,8 @@ return function(ctx)
         local palWidget = create(env.owner, rowClass)
         local bound, err = pcall(function() palWidget:BindFromHandle(pal.handle) end)
         if not bound then log("menu: BindFromHandle failed for " .. ctx.label(pal) .. ": " .. tostring(err)) end
-        pcall(function() palWidget:SetVisibility(HIT_TEST_INVISIBLE) end)
         local okTiles, traitsWidget = pcall(newTraitTiles, env, pal.passives)
+        pcall(function() palWidget:SetVisibility(HIT_TEST_INVISIBLE) end)
         if not okTiles or traitsWidget == nil then
             if not okTiles then log("menu: trait tiles failed: " .. tostring(traitsWidget)) end
             traitsWidget = newText(env, ctx.traits(pal.passives), 14, COLOR.text)
@@ -396,15 +524,20 @@ return function(ctx)
         pcall(function() scrollSlot:SetSize({ SizeRule = 1, Value = 1 }) end)
 
         local nav = new("HorizontalBox", env.tree)
-        view.back = newButton(env, ctx.t("back"), 110, 34, COLOR.button, COLOR.buttonHover, nil)
+        view.back = newButton(env, ctx.t("back"), 170, 34, COLOR.button, COLOR.buttonHover, nil)
         view.operate = newButton(env, ctx.t("operate"), 140, 34, COLOR.operate, COLOR.operateHover, nil)
+        view.previous = newButton(env, ctx.t("donor_previous_page"), 130, 34, COLOR.button, COLOR.buttonHover, nil)
+        view.next = newButton(env, ctx.t("donor_next_page"), 130, 34, COLOR.button, COLOR.buttonHover, nil)
         nav:AddChildToHorizontalBox(view.back.widget)
         nav:AddChildToHorizontalBox(view.operate.widget):SetPadding(margin(10, 0, 0, 0))
+        nav:AddChildToHorizontalBox(view.previous.widget)
+        nav:AddChildToHorizontalBox(view.next.widget):SetPadding(margin(10, 0, 0, 0))
         column:AddChildToVerticalBox(nav):SetPadding(margin(0, 10, 0, 0))
 
         local back = new("Image", env.tree)
         paint(back, COLOR.panel)
         view.root = new("Overlay", env.tree)
+        view.rootId = { address = view.root:GetAddress(), name = view.root:GetFullName() }
         fill(view.root:AddChildToOverlay(back))
         fill(view.root:AddChildToOverlay(column)):SetPadding(margin(18))
         local slot = host:AddChildToCanvas(view.root)
@@ -453,16 +586,8 @@ return function(ctx)
             return sized(env, widget, tonumber(ctx.confirmPalRowWidth) or math.min(tonumber(ctx.palRowWidth) or 290, 230), nil)
         end
 
-        local function clearDonorButtons()
-            for _, entry in ipairs(view.donorButtons) do
-                if buttons[entry.address] == entry then buttons[entry.address] = nil end
-            end
-            view.donorButtons = {}
-        end
-
         local function fillConfirm()
-            clearDonorButtons()
-            pcall(function() view.scroll:ClearChildren() end)
+            clearScroll(view)
             local flow = view.flow
             local review = new("HorizontalBox", env.tree)
             local function addSection(section, widget, padding)
@@ -495,11 +620,14 @@ return function(ctx)
             addTo(cost, margin(0, 3, 0, 0))
         end
         local function fillDonors()
-            clearDonorButtons()
-            pcall(function() view.scroll:ClearChildren() end)
+            clearScroll(view)
             local flow = view.flow
-            for _, pal in ipairs(flow.donors) do
+            local first = (flow.page - 1) * DONORS_PER_PAGE + 1
+            local last = math.min(first + DONORS_PER_PAGE - 1, #flow.donors)
+            for index = first, last do
+                local pal = flow.donors[index]
                 local ok, row, entry = pcall(newPalRow, env, env.palRowClass, pal, function()
+                    if view.flow ~= flow or flow.step ~= "donor" then return end
                     flow.donor = pal
                     flow.focusDonorId = pal.id
                     flow.step, flow.filled = "confirm", nil
@@ -514,27 +642,54 @@ return function(ctx)
                     log("menu: donor row failed: " .. tostring(row))
                 end
             end
+            pcall(function() view.scroll:ScrollToStart() end)
         end
 
-        local function configureNavigation(confirm)
+        local function configureNavigation(confirm, pages)
+            local back, operate = view.back, view.operate
+            local previous, nextPage = view.previous, view.next
             if confirm then
-                setNavigation(view.back, NAV_LEFT, view.operate)
-                setNavigation(view.back, NAV_RIGHT, view.operate)
-                setNavigation(view.operate, NAV_LEFT, view.back)
-                setNavigation(view.operate, NAV_RIGHT, view.back)
-                setNavigation(view.back, NAV_UP, view.back)
-                setNavigation(view.back, NAV_DOWN, view.operate)
-                setNavigation(view.operate, NAV_UP, view.back)
-                setNavigation(view.operate, NAV_DOWN, view.operate)
+                setNavigation(back, NAV_LEFT, operate)
+                setNavigation(back, NAV_RIGHT, operate)
+                setNavigation(operate, NAV_LEFT, back)
+                setNavigation(operate, NAV_RIGHT, back)
+                setNavigation(back, NAV_UP, back)
+                setNavigation(back, NAV_DOWN, operate)
+                setNavigation(operate, NAV_UP, back)
+                setNavigation(operate, NAV_DOWN, operate)
                 return
+            end
+
+            local firstAction = (pages > 1 and previous) or back
+            local lastAction = (pages > 1 and nextPage) or back
+            local actionEntries = { back }
+            if pages > 1 then
+                actionEntries = { previous, nextPage, back }
+                setNavigation(previous, NAV_LEFT, back)
+                setNavigation(previous, NAV_RIGHT, nextPage)
+                setNavigation(nextPage, NAV_LEFT, previous)
+                setNavigation(nextPage, NAV_RIGHT, back)
+                setNavigation(back, NAV_LEFT, nextPage)
+                setNavigation(back, NAV_RIGHT, previous)
+            else
+                setNavigation(back, NAV_LEFT, back)
+                setNavigation(back, NAV_RIGHT, back)
+            end
+            for _, entry in ipairs(view.donorButtons) do
+                setNavigation(entry, NAV_UP, entry)
+                setNavigation(entry, NAV_DOWN, entry)
+                setNavigation(entry, NAV_LEFT, firstAction)
+                setNavigation(entry, NAV_RIGHT, lastAction)
             end
             for index, entry in ipairs(view.donorButtons) do
                 local above = view.donorButtons[index - 1] or view.donorButtons[#view.donorButtons]
                 local below = view.donorButtons[index + 1] or view.donorButtons[1]
                 setNavigation(entry, NAV_UP, above)
                 setNavigation(entry, NAV_DOWN, below)
-                setNavigation(entry, NAV_LEFT, entry)
-                setNavigation(entry, NAV_RIGHT, entry)
+            end
+            for _, entry in ipairs(actionEntries) do
+                setNavigation(entry, NAV_UP, view.donorButtons[#view.donorButtons] or entry)
+                setNavigation(entry, NAV_DOWN, view.donorButtons[1] or entry)
             end
         end
 
@@ -544,7 +699,7 @@ return function(ctx)
                 if flow.focusDonorId and entry.palId == flow.focusDonorId then target = entry; break end
             end
             target = target or view.donorButtons[1]
-            if target then focusEntry(target) end
+            if target then focusEntry(target) else focusEntry(view.back) end
         end
 
         view.render = function()
@@ -553,12 +708,25 @@ return function(ctx)
             local confirm = flow.step == "confirm"
             view.summary:SetVisibility(COLLAPSED)
             setEntry(view.operate, ctx.t("operate"), function() operateAndClose(view) end, confirm)
+            local pages = math.max(1, (#flow.donors + DONORS_PER_PAGE - 1) // DONORS_PER_PAGE)
+            local function changePage(delta)
+                local page = math.max(1, math.min(pages, flow.page + delta))
+                if page == flow.page then return end
+                flow.page = page
+                flow.focusDonorId = nil
+                flow.filled = nil
+                flow.focusAfterRender = true
+                view.render()
+            end
+            setEntry(view.previous, ctx.t("donor_previous_page"), function() changePage(-1) end, not confirm and pages > 1)
+            setEntry(view.next, ctx.t("donor_next_page"), function() changePage(1) end, not confirm and pages > 1)
             if not env.palRowClass then
                 log("menu: Pal row class not loaded")
                 return
             end
             if confirm then
                 setEntry(view.back, ctx.t("back"), function()
+                    if view.operating then return end
                     flow.step, flow.donor, flow.filled = "donor", nil, nil
                     flow.focusAfterRender = true
                     view.render()
@@ -568,24 +736,36 @@ return function(ctx)
                     fillConfirm()
                     flow.filled = "confirm"
                 end
-                configureNavigation(true)
+                configureNavigation(true, pages)
                 if flow.focusAfterRender then
                     flow.focusAfterRender = false
                     focusEntry(view.back)
                 end
                 return
             end
-            setEntry(view.back, ctx.t("back"), nil, false)
+            setEntry(view.back, ctx.t("donor_pick_recipient"), function()
+                if not watch or panel ~= view then return end
+                local active = ctx.findScreen(watch.address, watch.name)
+                if not active or not hidePicker(view, active) then return end
+                clearScroll(view)
+                view.flow = nil
+            end, flow.recipient.id ~= nil)
+            if pages > 1 then
+                view.summary:SetText(FText(ctx.t("donor_page", flow.page, pages)))
+                view.summary:SetVisibility(VISIBLE)
+            end
+            local crossSpecies = ctx.allowCrossSpecies()
             if #flow.donors == 0 then
-                view.step:SetText(FText(ctx.t("step_no_donor")))
+                view.step:SetText(FText(ctx.t(crossSpecies and "step_no_donor_any_species" or "step_no_donor")))
             else
-                view.step:SetText(FText(ctx.t("step_choose_donor", #flow.donors)))
+                local key = crossSpecies and "step_choose_donor_any_species" or "step_choose_donor"
+                view.step:SetText(FText(ctx.t(key, #flow.donors)))
             end
             if flow.filled ~= "donors" then
                 fillDonors()
                 flow.filled = "donors"
             end
-            configureNavigation(false)
+            configureNavigation(false, pages)
             if flow.focusAfterRender then
                 flow.focusAfterRender = false
                 focusDonorTarget(flow)
@@ -594,24 +774,48 @@ return function(ctx)
         return view
     end
 
-    local function hostCanvas(owner)
-        local itemCanvas = property(owner, "Canvas_ItemList")
-        if not itemCanvas then return nil, nil end
-        local canvasClass = native("/Script/UMG.CanvasPanel")
-        local okIs, is = pcall(function() return itemCanvas:IsA(canvasClass) end)
-        if okIs and is then return itemCanvas, itemCanvas end
-        return findIn(itemCanvas, "CanvasPanel"), itemCanvas
-    end
-
     local SURGERY_SCREEN = "/Game/Pal/Blueprint/UI/UserInterface/IngameMenu/OperatingTable/WBP_OperatingTable.WBP_OperatingTable_C"
-    local screenHooked = false
+    local clickHooked, chipHooked, genderHooked = false, false, false
 
     local function isAttached(owner)
-        return watch ~= nil and valid(owner) and valid(watch.owner) and owner:GetAddress() == watch.owner:GetAddress()
+        return watch ~= nil and valid(owner) and owner:GetAddress() == watch.address and owner:GetFullName() == watch.name
+    end
+
+    local function selectPassiveTab(owner, session)
+        session.switchingTab = true
+        local selected, err = pcall(function() owner:SwitchPassive() end)
+        session.switchingTab = false
+        if not selected then log("menu: could not select passive tab: " .. tostring(err)) end
+
+        local gender = property(owner, "WBP_Buildup_TabButton_Gender")
+        if not gender then return selected end
+        if not hiddenGender or hiddenGender.address ~= session.address or hiddenGender.name ~= session.name then
+            local read, visibility = pcall(function() return gender:GetVisibility() end)
+            hiddenGender = { address = session.address, name = session.name, visibility = read and visibility or VISIBLE }
+        end
+        pcall(function() gender:SetVisibility(COLLAPSED) end)
+        return selected
+    end
+
+    local function onGenderSwitched(context)
+        if context == nil or not watch or watch.switchingTab or watch.tabResetPending then return end
+        local owner = context:get()
+        if not isAttached(owner) then return end
+        local session = watch
+        session.tabResetPending = true
+        ExecuteInGameThreadWithDelay(1, function()
+            session.tabResetPending = false
+            if watch ~= session then return end
+            local active = ctx.findScreen(session.address, session.name, true)
+            if active and selectPassiveTab(active, session) then
+                if panel and panel.flow and not panel.operating then pcall(showPicker, panel, active) end
+                log("menu: restored the passive tab after a gender tab switch")
+            end
+        end)
     end
 
     local function showPanel(owner, recipient)
-        local host = hostCanvas(owner)
+        local host, container = hostCanvas(owner)
         if not host then
             log("menu: Canvas_ItemList not found on the surgery screen")
             return false
@@ -619,11 +823,13 @@ return function(ctx)
         local reuse = panel ~= nil and valid(panel.root) and panel.host ~= nil and valid(panel.host)
             and panel.host:GetAddress() == host:GetAddress()
         if not reuse then
+            retirePanel()
+            removeRetiredRoot(host, container)
             panel = buildPanel(owner, host)
         end
         if recipient == nil then
-            panel.flow = { step = "donor", page = 1, recipient = { characterId = "?" }, donors = {} }
-            panel.root:SetVisibility(VISIBLE)
+            panel.flow = { step = "donor", page = 1, recipient = { characterId = "?" }, donors = {}, focusAfterRender = false }
+            if not showPicker(panel, owner) then return false end
             panel.render()
             panel.step:SetText(FText(ctx.t("step_click_first")))
             log("menu: chip list opened before a Pal was clicked")
@@ -632,13 +838,13 @@ return function(ctx)
         local all = ctx.collect()
         panel.flow = { step = "donor", page = 1, recipient = recipient, donors = ctx.donorsFor(all, recipient), focusAfterRender = true }
         panel.recipientId = recipient.id
-        panel.root:SetVisibility(VISIBLE)
+        if not showPicker(panel, owner) then return false end
         panel.render()
         log(string.format("menu: donor panel for %s with %d donors", ctx.label(recipient), #panel.flow.donors))
         return true
     end
 
-    local function textWidgets(root)
+    local function textWidgets(root, excluded)
         local found = {}
         local classes = {}
         for _, name in ipairs({ "TextBlock", "RichTextBlock" }) do
@@ -658,7 +864,12 @@ return function(ctx)
                     break
                 end
             end
-            for _, child in ipairs(children(widget)) do table.insert(queue, child) end
+            for _, child in ipairs(children(widget)) do
+                if valid(child) and not (excluded and child:GetAddress() == excluded.address
+                    and child:GetFullName() == excluded.name) then
+                    table.insert(queue, child)
+                end
+            end
             if userWidgetClass then
                 local okUser, isUser = pcall(function() return widget:IsA(userWidgetClass) end)
                 if okUser and isUser then
@@ -670,9 +881,9 @@ return function(ctx)
         return found
     end
 
-    local function replaceTexts(root, replacements, tag)
+    local function replaceTexts(root, replacements, tag, excluded)
         local changed = 0
-        for _, widget in ipairs(textWidgets(root)) do
+        for _, widget in ipairs(textWidgets(root, excluded)) do
             local okText, text = pcall(function() return widget:GetText():ToString() end)
             if okText and type(text) == "string" then
                 local new = replacements[text]
@@ -694,10 +905,45 @@ return function(ctx)
 
     local function renameScreen(owner)
         local root = treeRoot(owner)
-        if root then pcall(replaceTexts, root, ctx.screenTexts(), "screen") end
+        if root then pcall(replaceTexts, root, ctx.screenTexts(), "screen", panel and panel.rootId or retiredRoot) end
+    end
+
+    local function showDonorPanel(owner)
+        local session = watch
+        local ok, opened = pcall(showPanel, owner, session.recipient)
+        if ok and opened then return true end
+        log("menu: donor panel failed: " .. tostring(opened))
+        ExecuteInGameThreadWithDelay(1, function()
+            if watch ~= session then return end
+            watch = nil
+            retirePanel()
+            local active = ctx.findScreen(session.address, session.name)
+            if active then ctx.closeScreen(active) end
+            ctx.windowFailed()
+        end)
+        return false
+    end
+
+    local function queueDonorPanel(session)
+        if session.donorsPending or session.recipient == nil then return end
+        session.donorsPending = true
+        ExecuteInGameThreadWithDelay(1, function()
+            if watch ~= session then return end
+            local owner = ctx.findScreen(session.address, session.name)
+            if owner then
+                local ok, err = pcall(function()
+                    if selectPassiveTab(owner, session) and showDonorPanel(owner) then
+                        renameScreen(owner)
+                    end
+                end)
+                if not ok then log("menu: donor update failed: " .. tostring(err)) end
+            end
+            session.donorsPending = false
+        end)
     end
 
     local function onClickPalList(context, handleParam)
+        if context == nil or (watch and watch.switchingTab) then return end
         local owner = context:get()
         if not isAttached(owner) then return end
         local okHandle, handle = pcall(function() return handleParam:get() end)
@@ -706,57 +952,108 @@ return function(ctx)
             return
         end
         local recipient = ctx.palFromHandle(handle)
-        watch.recipient = recipient
-        renameScreen(owner)
-        log("menu: recipient selected " .. (recipient and ctx.label(recipient) or "unreadable"))
-        if recipient and panel and panel.flow and valid(panel.root) and isShown(panel.root) then
-            pcall(showPanel, owner, recipient)
-        end
+        if not recipient or not recipient.id then return end
+        local session = watch
+        session.recipient = recipient
+        log("menu: recipient selected " .. ctx.label(recipient))
+        if panel and panel.flow and panel.flow.recipient.id == recipient.id
+            and valid(panel.root) and isShown(panel.root) then return end
+        queueDonorPanel(session)
     end
 
     local function onChipListOpened(context)
+        if context == nil or (watch and (watch.switchingTab or watch.donorsPending)) then return end
         local owner = context:get()
         if not isAttached(owner) then return end
-        local ok, err = pcall(showPanel, owner, watch.recipient)
-        if not ok then log("menu: donor panel failed: " .. tostring(err)) end
-        renameScreen(owner)
+        local recipientId = watch.recipient and watch.recipient.id
+        if panel and panel.flow and panel.flow.step == "donor" and panel.flow.recipient.id == recipientId
+            and valid(panel.root) and isShown(panel.root) then return end
+        queueDonorPanel(watch)
     end
 
     local function ensureScreenHooks()
-        if screenHooked then return true end
-        local okClick, errClick = pcall(RegisterHook, SURGERY_SCREEN .. ":On Click Pal List", function(context, handle)
-            local ok, err = pcall(onClickPalList, context, handle)
-            if not ok then log("menu: pal click error: " .. tostring(err)) end
-        end)
-        local okChips, errChips = pcall(RegisterHook, SURGERY_SCREEN .. ":SetupPassiveChangeItem", function(context)
-            local ok, err = pcall(onChipListOpened, context)
-            if not ok then log("menu: chip list error: " .. tostring(err)) end
-        end)
-        if not okClick or not okChips then
-            log("menu: surgery screen hooks failed: " .. tostring(errClick) .. " / " .. tostring(errChips))
-            return false
+        if not clickHooked then
+            local ok, result = pcall(RegisterHook, SURGERY_SCREEN .. ":On Click Pal List", function(context, handle)
+                local ran, err = pcall(onClickPalList, context, handle)
+                if not ran then log("menu: pal click error: " .. tostring(err)) end
+            end)
+            clickHooked = ok and result ~= nil
+            if not clickHooked then log("menu: Pal selection hook unavailable: " .. tostring(result)) end
         end
-        screenHooked = true
-        return true
+        if not chipHooked then
+            local ok, result = pcall(RegisterHook, SURGERY_SCREEN .. ":SetupPassiveChangeItem", function(context)
+                local ran, err = pcall(onChipListOpened, context)
+                if not ran then log("menu: chip list error: " .. tostring(err)) end
+            end)
+            chipHooked = ok and result ~= nil
+            if not chipHooked then log("menu: donor list hook unavailable: " .. tostring(result)) end
+        end
+        if not genderHooked then
+            local ok, result = pcall(RegisterHook, SURGERY_SCREEN .. ":SwitchGender", function(context)
+                local ran, err = pcall(onGenderSwitched, context)
+                if not ran then log("menu: gender tab redirect failed: " .. tostring(err)) end
+            end)
+            genderHooked = ok and result ~= nil
+            if not genderHooked then log("menu: gender tab hook unavailable: " .. tostring(result)) end
+        end
+        return clickHooked and chipHooked
     end
 
-    local function hideGenderTab(owner)
-        local tab = property(owner, "WBP_Buildup_TabButton_Gender")
-        if tab then pcall(function() tab:SetVisibility(COLLAPSED) end) end
+    function M.useVanillaScreen()
+        watch = nil
+        retirePanel()
+        local state = hiddenGender
+        if not state then return end
+        local function restore(attemptsLeft)
+            if watch or hiddenGender ~= state then return end
+            local owner = ctx.findScreen(state.address, state.name, true)
+            if owner then
+                local tab = property(owner, "WBP_Buildup_TabButton_Gender")
+                if tab then pcall(function() tab:SetVisibility(state.visibility) end) end
+                if retiredRoot then
+                    local host, container = hostCanvas(owner)
+                    if host then removeRetiredRoot(host, container) end
+                end
+                hiddenGender = nil
+            elseif attemptsLeft > 0 then
+                ExecuteInGameThreadWithDelay(150, function() restore(attemptsLeft - 1) end)
+            end
+        end
+        ExecuteInGameThreadWithDelay(50, function() restore(3) end)
+    end
+
+    function M.isWatching()
+        return watch ~= nil or hiddenGender ~= nil
+    end
+
+    function M.refreshSettings(speciesChanged)
+        if not watch or not panel or not panel.flow or not panel.flow.recipient.id then return end
+        local owner = ctx.findScreen(watch.address, watch.name)
+        if not owner or not valid(panel.root) or not isShown(panel.root) then return end
+        if speciesChanged then
+            showDonorPanel(owner)
+        elseif panel.flow.step == "confirm" then
+            panel.flow.filled = nil
+            panel.render()
+        end
     end
 
     function M.attach(owner)
         if not ensureHooks() then return false end
         pcall(ctx.selectLanguage)
-        hideGenderTab(owner)
         if not property(owner, "Canvas_ItemList") then
             log("menu: the surgery screen has no Canvas_ItemList")
             return false
         end
         if not ensureScreenHooks() then return false end
+        retirePanel()
+        if retiredRoot then
+            local host, container = hostCanvas(owner)
+            if host then removeRetiredRoot(host, container) end
+        end
+        watch = { address = owner:GetAddress(), name = owner:GetFullName() }
+        selectPassiveTab(owner, watch)
         renameScreen(owner)
-        if panel and valid(panel.root) then pcall(function() panel.root:SetVisibility(COLLAPSED) end) end
-        watch = { owner = owner }
         log("menu: attached to the surgery screen")
         return true
     end

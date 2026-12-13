@@ -1,7 +1,7 @@
 local config = require("config")
 local vanillaTexts = require("vanilla_texts")
 
-local VERSION = "1.1.2"
+local VERSION = "1.3.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -9,6 +9,14 @@ local probe = nil
 
 local function log(message)
     print(TAG .. tostring(message) .. "\n")
+end
+
+local function readCost(key, default)
+    if config.DEBUG_FREE_COSTS == true then return 0 end
+    local count = tonumber(config[key])
+    if count and count >= 0 and count <= 2147483647 and count % 1 == 0 then return count end
+    if config[key] ~= nil then log("invalid " .. key .. "; using " .. default) end
+    return default
 end
 
 local function valid(object)
@@ -132,8 +140,6 @@ local PROBE_TARGETS = {
 
 local REFRESH_CALLABLE = {
     "OnUpdatePassiveSkill",
-    "OnRep_SaveParameter",
-    "OnRep_IndividualParameter",
 }
 
 local REFRESH_CLASS_TARGETS = {
@@ -246,6 +252,10 @@ local function speciesKey(characterId)
     return string.lower(id)
 end
 
+local function speciesAllowed(recipient, donor)
+    return config.ALLOW_CROSS_SPECIES == true or speciesKey(recipient.characterId) == speciesKey(donor.characterId)
+end
+
 local function guidKey(guid)
     local ok, key = pcall(function()
         return string.format("%08x-%08x-%08x-%08x", guid.A & 0xffffffff, guid.B & 0xffffffff,
@@ -350,7 +360,7 @@ local function validatePair(recipient, donor)
     if recipient == nil or donor == nil then return t("reason_missing") end
     if recipient.passives == nil or donor.passives == nil then return t("reason_traits") end
     if recipient.id ~= nil and recipient.id == donor.id then return t("reason_same") end
-    if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
+    if not speciesAllowed(recipient, donor) then
         log("species differ: " .. tostring(recipient.characterId) .. " vs " .. tostring(donor.characterId))
         return t("reason_species")
     end
@@ -382,42 +392,42 @@ local function traits(list)
 end
 
 local function writeWithFunctions(parameter, current, target)
-    for _, name in ipairs(current) do
-        parameter:RemovePassiveSkill(FName(name))
-    end
+    local retained = {}
     for _, name in ipairs(target) do
-        if probe.addArgs == 2 then
-            parameter:AddPassiveSkill(FName(name), FName("None"))
+        retained[name] = (retained[name] or 0) + 1
+    end
+    for _, name in ipairs(current) do
+        if (retained[name] or 0) > 0 then
+            retained[name] = retained[name] - 1
         else
-            parameter:AddPassiveSkill(FName(name))
+            parameter:RemovePassiveSkill(FName(name))
         end
     end
-end
-
-local function writeWithArray(parameter, target)
-    local array = parameter.SaveParameter.PassiveSkillList
-    array:Empty()
-    for i, name in ipairs(target) do
-        array[i] = FName(name)
+    for _, name in ipairs(target) do
+        if retained[name] > 0 then
+            if probe.addArgs == 2 then
+                parameter:AddPassiveSkill(FName(name), FName("None"))
+            else
+                parameter:AddPassiveSkill(FName(name))
+            end
+            retained[name] = retained[name] - 1
+        end
     end
 end
 
 local function writeTraits(pal, target)
-    local current = readPassives(pal.parameter) or {}
-    local attempts = {}
-    if probe.removeArgs and probe.addArgs then
-        table.insert(attempts, { name = "functions", run = function() writeWithFunctions(pal.parameter, current, target) end })
+    if not valid(pal.parameter) or not probe.removeArgs or not probe.addArgs then
+        return false, nil
     end
-    table.insert(attempts, { name = "array", run = function() writeWithArray(pal.parameter, target) end })
-    for _, attempt in ipairs(attempts) do
-        local ok, err = pcall(attempt.run)
-        local after = readPassives(pal.parameter)
-        if ok and sameList(after, target) then
-            return true, attempt.name
-        end
-        log(string.format("write via %s on %s failed: ok=%s err=%s now=%s", attempt.name, label(pal),
-            tostring(ok), tostring(err), traits(after)))
-    end
+    local current = readPassives(pal.parameter)
+    if current == nil then return false, nil end
+    if sameList(current, target) then return true, "unchanged" end
+
+    local ok, err = pcall(writeWithFunctions, pal.parameter, current, target)
+    local after = readPassives(pal.parameter)
+    if ok and sameList(after, target) then return true, "functions" end
+    log(string.format("trait write on %s failed: ok=%s err=%s now=%s", label(pal),
+        tostring(ok), tostring(err), traits(after)))
     return false, nil
 end
 
@@ -439,31 +449,13 @@ local function callRefresh(entry, object, who)
         ok and "ok" or ("error " .. tostring(err))))
 end
 
-local function setupSkillsOnActor(actor, list, who)
-    local class = StaticFindObject("/Script/Pal.PalPassiveSkillComponent")
-    if not valid(class) then
-        log("refresh SetupSkillFromSelf (" .. who .. "): PalPassiveSkillComponent class not found")
-        return
-    end
-    local okComponent, component = pcall(function() return actor:GetComponentByClass(class) end)
-    if not okComponent or not valid(component) then
-        log("refresh SetupSkillFromSelf (" .. who .. "): no passive skill component on the summoned Pal")
-        return
-    end
-    local names = {}
-    for _, name in ipairs(list) do table.insert(names, FName(name)) end
-    local ok, err = pcall(function() component:SetupSkillFromSelf(actor, names) end)
-    log(string.format("refresh PalPassiveSkillComponent:SetupSkillFromSelf (%s) %s: %s", who, traits(list),
-        ok and "ok" or ("error " .. tostring(err))))
-end
-
-local function refreshEffects(patients, recipientList, donorList)
+local function refreshEffects(patients)
     if not config.REFRESH_AFTER_SWAP then return end
     local shared = { holder = patients.holder, controller = patients.controller }
     pcall(function() shared.pawn = patients.controller.Pawn end)
     local perPal = {
-        { who = "recipient", targets = palTargets(patients.recipient), list = recipientList },
-        { who = "donor", targets = palTargets(patients.donor), list = donorList },
+        { who = "recipient", targets = palTargets(patients.recipient) },
+        { who = "donor", targets = palTargets(patients.donor) },
     }
     for _, entry in ipairs(probe.refresh or {}) do
         if PER_PAL_TARGETS[entry.target] then
@@ -474,15 +466,7 @@ local function refreshEffects(patients, recipientList, donorList)
             callRefresh(entry, shared[entry.target], "shared")
         end
     end
-    if config.REFRESH_SETUP_SKILLS then
-        for _, pal in ipairs(perPal) do
-            if pal.targets.actor ~= nil then
-                setupSkillsOnActor(pal.targets.actor, pal.list, pal.who)
-            else
-                log("refresh SetupSkillFromSelf (" .. pal.who .. "): Pal not summoned, skipped")
-            end
-        end
-    end
+
 end
 
 local sickValueCache = nil
@@ -538,7 +522,6 @@ local function applySideEffects(pal, who)
     log(string.format("side effects (%s): sickness %s -> %s (target %s=%s)%s", who, tostring(sickBefore),
         tostring(sickAfter), tostring(config.SICKNESS), tostring(wanted),
         sickVerified and "" or (" FAILED " .. tostring(sickErr))))
-    pcall(function() parameter:OnRep_SaveParameter() end)
     return ok and sickVerified
 end
 
@@ -591,104 +574,81 @@ local function goldSlots(inventory)
     return slots
 end
 
-local function sendPayment(w, fee)
-    local guidLibrary = StaticFindObject("/Script/Engine.Default__KismetGuidLibrary")
-    local remaining = fee
-    for _, entry in ipairs(goldSlots(w.inventory)) do
-        if remaining <= 0 then break end
-        local take = math.min(remaining, entry.count)
-        local ok, err = pcall(function()
-            local slotId = entry.slot:GetSlotId()
-            w.itemComponent:RequestDispose_ToServer(guidLibrary:NewGuid(), { SlotId = slotId, Num = take })
-        end)
-        log(string.format("payment: dispose %d of a stack of %d: %s", take, entry.count,
-            ok and "sent" or ("error " .. tostring(err))))
-        if not ok then return false end
-        remaining = remaining - take
-    end
-    return remaining <= 0
+local function canCharge(w)
+    local ok, authority = pcall(function()
+        local owner = w.itemComponent:GetOwner()
+        return valid(owner) and owner:HasAuthority()
+    end)
+    return ok and authority == true
 end
 
-local function refund(fee)
-    local w = wallet()
-    if w == nil then
-        log("refund FAILED: inventory unavailable")
-        return false
-    end
-    local before = goldCount(w.inventory)
-    local ok, err = pcall(function()
-        w.inventory:AddItem_ServerInternal(FName(MONEY), fee, false, 0.0, true)
+local function readSlotGold(slot)
+    if not valid(slot) then return nil end
+    local ok, count = pcall(function()
+        local quantity = slot:GetStackCount()
+        if quantity == 0 then return 0 end
+        if slot.ItemId.StaticId:ToString() == MONEY then return quantity end
+        return 0
     end)
-    local after = goldCount(w.inventory)
-    log(string.format("refund %d: %s, gold %s -> %s", fee, ok and "sent" or ("error " .. tostring(err)),
-        tostring(before), tostring(after)))
-    return ok and before ~= nil and after ~= nil and after - before >= fee
+    return ok and type(count) == "number" and count or nil
+end
+
+local function collectPayment(w, fee)
+    local guidLibrary = StaticFindObject("/Script/Engine.Default__KismetGuidLibrary")
+    if not valid(guidLibrary) then return 0 end
+    local paid = 0
+    for _, entry in ipairs(goldSlots(w.inventory)) do
+        local beforeSlot = readSlotGold(entry.slot)
+        local beforeTotal = goldCount(w.inventory)
+        if beforeSlot == nil or beforeTotal == nil then return paid end
+        local take = math.min(fee - paid, beforeSlot)
+        if take > 0 then
+            local ok, err = pcall(function()
+                local slotId = entry.slot:GetSlotId()
+                w.itemComponent:RequestDispose_ToServer(guidLibrary:NewGuid(), { SlotId = slotId, Num = take })
+            end)
+            -- Only count a deduction from this request, verified immediately on the authority.
+            local afterSlot = readSlotGold(entry.slot)
+            local afterTotal = goldCount(w.inventory)
+            local removed = afterSlot and (beforeSlot - afterSlot)
+            if removed == nil or afterTotal == nil or removed ~= beforeTotal - afterTotal
+                or removed < 0 or removed > take then
+                log("payment: could not verify disposal for the selected gold slot")
+                return paid
+            end
+            paid = paid + removed
+            if not ok or removed ~= take then
+                log("payment: incomplete disposal: " .. tostring(err))
+                return paid, false
+            end
+            if paid == fee then return paid, true end
+        end
+    end
+    return paid, false
+end
+
+local function refund(inventory, amount)
+    local before = goldCount(inventory)
+    local ok, err = pcall(function()
+        inventory:AddItem_ServerInternal(FName(MONEY), amount, false, 0.0, true)
+    end)
+    local after = goldCount(inventory)
+    local verified = ok and before ~= nil and after ~= nil and after - before == amount
+    if not verified then log(string.format("REFUND UNVERIFIED: %d gold (%s)", amount, tostring(err))) end
+    return verified and t("refunded") or t("refund_unverified")
 end
 
 local performSwap
-local startOperation
 
-local function finishPaidOperation(expected, goldBefore, fee)
-    local progress = { swapped = false }
-    local refunded = false
-
-    local function paidSoFar()
-        local w = wallet()
-        local now = w and goldCount(w.inventory) or nil
-        if now == nil then return nil end
-        return math.max(0, math.min(fee, goldBefore - now)), now
+local function startOperation(patients)
+    local signatures = runProbe()
+    if not signatures.removeArgs or not signatures.addArgs then
+        log("transfer unavailable: supported trait functions were not found")
+        tell(t("failed_nothing_changed"))
+        return
     end
 
-    local function giveBack(amount, why)
-        if refunded or amount == nil or amount <= 0 then return true end
-        refunded = true
-        local ok = refund(amount)
-        if not ok then
-            log(string.format("REFUND OWED: %d gold (%s)", amount, why))
-        end
-        return ok
-    end
-
-    local function refundNote(ok)
-        return ok and t("refunded") or t("refund_unverified")
-    end
-
-    local ok, err = pcall(function()
-        local paid, goldAfter = paidSoFar()
-        log(string.format("payment: gold %s -> %s (expected %s)", tostring(goldBefore), tostring(goldAfter),
-            tostring(goldBefore - fee)))
-        if paid == nil or paid < fee then
-            local back = giveBack(paid, "fee only partly taken")
-            tell(t("cancelled_no_fee") .. ((paid or 0) > 0 and refundNote(back) or ""))
-            return
-        end
-        local patients, reason = findPatients(expected.recipientId, expected.donorId)
-        if patients == nil or patients.recipient.id ~= expected.recipientId or patients.donor.id ~= expected.donorId then
-            tell(t("cancelled", reason or t("reason_party_changed"))
-                .. refundNote(giveBack(fee, "patients changed after payment")))
-            return
-        end
-        if not performSwap(patients, progress) and not progress.swapped then
-            tell(refundNote(giveBack(fee, "swap failed after payment")))
-        end
-    end)
-    if not ok then
-        log("finish error: " .. tostring(err))
-        if progress.swapped then
-            tell(t("swapped_then_error"))
-            return
-        end
-        local paid = paidSoFar()
-        local back = giveBack(paid == nil and fee or paid, "error after payment: " .. tostring(err))
-        tell(t("failed_after_payment") .. refundNote(back))
-    end
-end
-
-startOperation = function(patients)
-    local expected = { recipientId = patients.recipient.id, donorId = patients.donor.id }
-    runProbe()
-
-    local fee = tonumber(config.FEE_GOLD) or 0
+    local fee = readCost("FEE_GOLD", 50000)
     if fee <= 0 then
         performSwap(patients)
         return
@@ -699,29 +659,41 @@ startOperation = function(patients)
         tell(t("cancelled_gold_unreadable"))
         return
     end
-    local goldBefore = goldCount(w.inventory)
-    if goldBefore == nil then
+    if not canCharge(w) then
+        tell(t("cancelled", t("reason_fee_requires_host")))
+        return
+    end
+    local gold = goldCount(w.inventory)
+    if gold == nil then
         tell(t("cancelled_gold_unreadable"))
         return
     end
-    if goldBefore < fee then
-        tell(t("cancelled_not_enough_gold", fee, goldBefore))
+    if gold < fee then
+        tell(t("cancelled_not_enough_gold", fee, gold))
         return
     end
-    if not sendPayment(w, fee) then
-        local w2 = wallet()
-        local now2 = w2 and goldCount(w2.inventory) or nil
-        if now2 ~= nil and now2 < goldBefore then refund(goldBefore - now2) end
-        tell(t("cancelled_no_fee"))
+
+    local paid, verified = collectPayment(w, fee)
+    if not verified then
+        local note = paid > 0 and refund(w.inventory, paid) or ""
+        tell(t("cancelled_no_fee") .. note)
         return
     end
-    tell(t("fee_paid", fee))
-    ExecuteWithDelay(config.PAYMENT_CHECK_MS, function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(finishPaidOperation, expected, goldBefore, fee)
-            if not ok then log("finish error: " .. tostring(err)) end
-        end)
+
+    local progress = { swapped = false }
+    local ok, err = pcall(function()
+        local current, reason = findPatients(patients.recipient.id, patients.donor.id)
+        if current == nil then
+            tell(t("cancelled", reason or t("reason_party_changed")))
+            return
+        end
+        performSwap(current, progress)
     end)
+    if not ok then
+        log("finish error: " .. tostring(err))
+        tell(t(progress.swapped and "swapped_then_error" or "failed_after_payment"))
+    end
+    if not progress.swapped then tell(refund(w.inventory, fee)) end
 end
 
 performSwap = function(patients, progress)
@@ -732,31 +704,30 @@ performSwap = function(patients, progress)
 
     local okRecipient, howRecipient = writeTraits(patients.recipient, donorBefore)
     if not okRecipient then
-        writeTraits(patients.recipient, recipientBefore)
-        tell(t("failed_nothing_changed"))
+        local restored = writeTraits(patients.recipient, recipientBefore)
+        tell(t(restored and "failed_nothing_changed" or "failed_rollback_unverified"))
         return false
     end
     local okDonor, howDonor = writeTraits(patients.donor, recipientBefore)
     if not okDonor then
-        local restored = writeTraits(patients.recipient, recipientBefore)
-        writeTraits(patients.donor, donorBefore)
-        tell(restored and t("failed_rolled_back") or t("failed_rollback_unverified"))
+        local restoredRecipient = writeTraits(patients.recipient, recipientBefore)
+        local restoredDonor = writeTraits(patients.donor, donorBefore)
+        tell(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
         return false
     end
-    if progress then progress.swapped = true end
-    refreshEffects(patients, donorBefore, recipientBefore)
+    refreshEffects(patients)
 
     local recipientAfter = readPassives(patients.recipient.parameter)
     local donorAfter = readPassives(patients.donor.parameter)
     if not sameList(recipientAfter, donorBefore) or not sameList(donorAfter, recipientBefore) then
         log("WARNING: traits changed during refresh | recipient " .. traits(recipientAfter)
             .. " | donor " .. traits(donorAfter))
-        writeTraits(patients.recipient, donorBefore)
-        writeTraits(patients.donor, recipientBefore)
-        recipientAfter = readPassives(patients.recipient.parameter)
-        donorAfter = readPassives(patients.donor.parameter)
-        tell(t("refresh_changed_traits"))
+        local restoredRecipient = writeTraits(patients.recipient, recipientBefore)
+        local restoredDonor = writeTraits(patients.donor, donorBefore)
+        tell(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
+        return false
     end
+    if progress then progress.swapped = true end
     log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
         tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
     local effects = ""
@@ -790,32 +761,41 @@ local SURGERY_WIDGET_CLASS = "WBP_OperatingTable_C"
 local CLOSE_METHODS = { "CloseAction", "Close", "DeactivateWidget" }
 local CLOSE_DELAYS_MS = { 50, 150, 400, 800 }
 
-local function widgetOpen(widget)
-    local open = false
-    local ok = pcall(function() open = widget:IsActivated() end)
-    if ok and open then return true end
-    pcall(function() open = widget:IsInViewport() end)
-    return open == true
-end
-
-local function closeSurgeryWidgets(attempt)
+local function findOpenScreen(expectedAddress, expectedName, checkingClose)
     local ok, list = pcall(FindAllOf, SURGERY_WIDGET_CLASS)
-    if not ok or list == nil then return false end
-    local closed = false
-    for _, widget in ipairs(list) do
-        if valid(widget) and widgetOpen(widget) then
-            for _, method in ipairs(CLOSE_METHODS) do
-                local called, err = pcall(function() widget[method](widget) end)
-                if called then
-                    log(string.format("closed the vanilla surgery screen via %s (attempt %d)", method, attempt))
-                    closed = true
-                    break
+    if not ok or not list then return nil end
+    local inViewport
+    for index = #list, 1, -1 do
+        local widget = list[index]
+        if valid(widget) and (not expectedAddress or address(widget) == expectedAddress) then
+            local matches = true
+            if expectedName then
+                local named, name = pcall(function() return widget:GetFullName() end)
+                matches = named and name == expectedName
+            end
+            if matches then
+                local checked, active = pcall(function() return widget:IsActivated() end)
+                if checked and active == true then return widget end
+                if not inViewport and (not checkingClose or not checked or type(active) ~= "boolean") then
+                    local visible, shown = pcall(function() return widget:IsInViewport() end)
+                    if visible and shown then inViewport = widget end
                 end
-                log(string.format("closing the vanilla surgery screen via %s failed: %s", method, tostring(err)))
             end
         end
     end
-    return closed
+    return inViewport
+end
+
+local function closeScreen(widget, afterMethod)
+    if not valid(widget) then return false end
+    for index = (afterMethod or 0) + 1, #CLOSE_METHODS do
+        local method = CLOSE_METHODS[index]
+        if pcall(function() widget[method](widget) end) then
+            log("menu: requested surgery screen close via " .. method)
+            return index
+        end
+    end
+    return false
 end
 
 local function sortPals(list)
@@ -832,7 +812,7 @@ end
 local function donorsFor(all, recipient)
     local list = {}
     for _, pal in ipairs(all) do
-        if pal.id ~= recipient.id and speciesKey(pal.characterId) == speciesKey(recipient.characterId) then
+        if pal.id ~= recipient.id and pal.passives ~= nil and speciesAllowed(recipient, pal) then
             table.insert(list, pal)
         end
     end
@@ -840,7 +820,7 @@ local function donorsFor(all, recipient)
 end
 
 local function costText()
-    local fee = tonumber(config.FEE_GOLD) or 0
+    local fee = readCost("FEE_GOLD", 50000)
     local lines = { t("fee_line", fee > 0 and t("fee_gold", fee) or t("fee_none")) }
     if config.SIDE_EFFECTS then
         table.insert(lines, t("side_effects_line", config.SANITY_DROP,
@@ -850,13 +830,20 @@ local function costText()
     return table.concat(lines, "\n")
 end
 
+local operationInProgress = false
 local function operateByIds(recipientId, donorId)
-    local patients, reason = findPatients(recipientId, donorId)
-    if patients == nil then
-        tell(t("cancelled", tostring(reason)))
-        return
-    end
-    startOperation(patients)
+    if operationInProgress then return end
+    operationInProgress = true
+    local ok, err = pcall(function()
+        local patients, reason = findPatients(recipientId, donorId)
+        if patients == nil then
+            tell(t("cancelled", tostring(reason)))
+            return
+        end
+        startOperation(patients)
+    end)
+    operationInProgress = false
+    if not ok then log("operate error: " .. tostring(err)) end
 end
 
 local menu = require("menu")({
@@ -867,11 +854,15 @@ local menu = require("menu")({
     traits = traits,
     collect = function() return sortPals((collectPals())) end,
     donorsFor = donorsFor,
+    allowCrossSpecies = function() return config.ALLOW_CROSS_SPECIES == true end,
     costText = costText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
     screenTexts = function() return screenTexts end,
     t = t,
     selectLanguage = selectLanguage,
+    findScreen = findOpenScreen,
+    closeScreen = closeScreen,
+    windowFailed = function(message) tell(t(message or "window_failed")) end,
     logTextNames = config.LOG_TEXT_NAMES == true,
     tileWidth = config.TILE_WIDTH,
     tileHeight = config.TILE_HEIGHT,
@@ -879,57 +870,60 @@ local menu = require("menu")({
     palRowWidth = config.PAL_ROW_WIDTH,
     panelWidth = config.PANEL_WIDTH,
     operate = function(recipientId, donorId)
-        ExecuteInGameThread(function()
-            local ok, err = pcall(operateByIds, recipientId, donorId)
-            if not ok then log("operate error: " .. tostring(err)) end
-        end)
+        ExecuteInGameThread(function() operateByIds(recipientId, donorId) end)
     end,
 })
 
+local openMenuPending = nil
 local function scheduleOpenMenu()
-    local done = false
-    for attempt, delay in ipairs(CLOSE_DELAYS_MS) do
-        ExecuteWithDelay(delay, function()
-            ExecuteInGameThread(function()
-                if done then return end
-                local okFind, list = pcall(FindAllOf, SURGERY_WIDGET_CLASS)
-                for _, widget in ipairs((okFind and list) or {}) do
-                    if not done and valid(widget) and widgetOpen(widget) then
-                        local okOpen, opened = pcall(menu.attach, widget)
-                        if okOpen and opened then
-                            done = true
-                        else
-                            log("menu could not open: " .. tostring(opened))
-                        end
-                    end
-                end
-                if attempt == #CLOSE_DELAYS_MS and not done then
-                    log("menu: no open surgery screen found, closing it and falling back to chat")
-                    pcall(closeSurgeryWidgets, attempt)
-                    tell(t("window_failed"))
-                end
-            end)
-        end)
+    if openMenuPending then return end
+    local request = {}
+    openMenuPending = request
+    local function attemptOpen(attempt)
+        if openMenuPending ~= request then return end
+        local widget = findOpenScreen()
+        if widget then
+            local ok, opened = pcall(menu.attach, widget)
+            if ok and opened then
+                openMenuPending = nil
+                return
+            end
+            log("menu could not open: " .. tostring(opened))
+        end
+        local nextDelay = CLOSE_DELAYS_MS[attempt + 1]
+        if nextDelay then
+            ExecuteInGameThreadWithDelay(nextDelay - CLOSE_DELAYS_MS[attempt], function() attemptOpen(attempt + 1) end)
+        else
+            openMenuPending = nil
+            closeScreen(widget)
+            tell(t("window_failed"))
+        end
     end
+    ExecuteInGameThreadWithDelay(CLOSE_DELAYS_MS[1], function() attemptOpen(1) end)
 end
 
 local INDICATOR_CLASS = "/Game/Pal/Blueprint/UI/WBP_PalInteractiveObjectIndicatorCanvas.WBP_PalInteractiveObjectIndicatorCanvas_C"
+local INDICATOR_POLL_SECONDS = 0.2
+local PROMPT_RECHECK_SECONDS = 0.8
 local indicatorHooked = false
-local indicatorElapsed = 0
+local indicatorTime = 0
+local nextIndicatorPoll = 0
+local lastPromptCheck
 local promptSeen = false
 
 local function focusedObject(canvas)
     local object = canvas["Interactive Object"]
-    if not valid(object) then
-        local library = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-        object = library:Conv_InterfaceToObject(object)
-    end
+    if object == nil then return nil end
+    if valid(object) then return object end
+    local library = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not valid(library) then return nil end
+    object = library:Conv_InterfaceToObject(object)
     if valid(object) then return object end
     return nil
 end
 
 local function focusedIsOurs(object, depth)
-    if not valid(object) or depth > 2 then return false end
+    if depth > 2 or not valid(object) then return false end
     if modelId(object) == config.TABLE_ID then return true end
     local okData, id = pcall(function() return toString(object.MapObjectMasterDataId) end)
     if okData and id == config.TABLE_ID then return true end
@@ -941,15 +935,35 @@ local function focusedIsOurs(object, depth)
 end
 
 local function refreshIndicator(canvas)
-    if not valid(canvas) then return end
-    local okFocus, object = pcall(focusedObject, canvas)
-    if not okFocus or object == nil then return end
-    if not focusedIsOurs(object, 0) then return end
-    local changed = menu.replaceTexts(canvas, promptTexts, "prompt")
-    if not promptSeen then
-        promptSeen = true
-        log("prompt: looking at our table, " .. tostring(changed) .. " text(s) replaced")
+    if not valid(canvas) then
+        lastPromptCheck = nil
+        return
     end
+    local okFocus, object = pcall(focusedObject, canvas)
+    if not okFocus or object == nil then
+        lastPromptCheck = nil
+        return
+    end
+
+    local canvasAddress, objectAddress = address(canvas), address(object)
+    if canvasAddress and objectAddress and lastPromptCheck
+        and lastPromptCheck.canvas == canvasAddress and lastPromptCheck.object == objectAddress
+        and lastPromptCheck.texts == promptTexts and indicatorTime < lastPromptCheck.recheckAt then
+        return
+    end
+
+    if focusedIsOurs(object, 0) then
+        local changed = menu.replaceTexts(canvas, promptTexts, "prompt")
+        if not promptSeen then
+            promptSeen = true
+            log("prompt: looking at our table, " .. tostring(changed) .. " text(s) replaced")
+        end
+    end
+    -- Recheck periodically in case the same widget rebuilds or resets its prompt text.
+    lastPromptCheck = {
+        canvas = canvasAddress, object = objectAddress, texts = promptTexts,
+        recheckAt = indicatorTime + PROMPT_RECHECK_SECONDS,
+    }
 end
 
 local function installIndicatorHook()
@@ -957,9 +971,10 @@ local function installIndicatorHook()
     if not valid(StaticFindObject(INDICATOR_CLASS)) then return false end
     local ok, err = pcall(RegisterHook, INDICATOR_CLASS .. ":Tick", function(context, geometry, delta)
         local okDelta, dt = pcall(function() return delta:get() end)
-        indicatorElapsed = indicatorElapsed + ((okDelta and type(dt) == "number") and dt or 0)
-        if indicatorElapsed < 0.2 then return end
-        indicatorElapsed = 0
+        if not okDelta or type(dt) ~= "number" or not (dt > 0 and dt < math.huge) then return end
+        indicatorTime = indicatorTime + dt
+        if indicatorTime < nextIndicatorPoll then return end
+        nextIndicatorPoll = indicatorTime + INDICATOR_POLL_SECONDS
         local okRefresh, refreshError = pcall(refreshIndicator, context:get())
         if not okRefresh then log("prompt rename error: " .. tostring(refreshError)) end
     end)
@@ -975,13 +990,68 @@ end
 local function onInteract(context)
     local object = context:get()
     if not valid(object) then return end
-    if modelId(object) ~= config.TABLE_ID then return end
-    scheduleOpenMenu()
+    local id = modelId(object)
+    if id == config.TABLE_ID then
+        scheduleOpenMenu()
+    elseif id == "OperatingTable" and (openMenuPending or menu.isWatching()) then
+        openMenuPending = nil
+        menu.useVanillaScreen()
+    end
 end
 
-RegisterHook("/Script/Engine.PlayerController:ClientRestart", function(context)
+local applyBuildCost = require("build_cost")(config.TABLE_ID, readCost, log, valid, toString)
+
+local function localPawnReady()
+    local pc = localController()
+    if pc == nil then return false end
+    local ok, pawn = pcall(function() return pc.Pawn end)
+    return ok and valid(pawn)
+end
+
+local buildCostRetries
+local function refreshBuildCost()
+    local pending = buildCostRetries ~= nil
+    buildCostRetries = 30
+    if pending then return end
+    local function applyAfterLoad()
+        if applyBuildCost(localPawnReady) then
+            buildCostRetries = nil
+        elseif buildCostRetries == 0 then
+            buildCostRetries = nil
+            log("custom build cost pending: world recipe has not loaded")
+        else
+            buildCostRetries = buildCostRetries - 1
+            ExecuteInGameThreadWithDelay(1000, applyAfterLoad)
+        end
+    end
+    ExecuteInGameThread(applyAfterLoad)
+end
+
+local function refreshSetting(key)
+    if key == "DEBUG_FREE_COSTS" or key:match("^BUILD_") then refreshBuildCost() end
+    if key == "ALLOW_CROSS_SPECIES" or key == "FEE_GOLD" or key == "DEBUG_FREE_COSTS" then
+        menu.refreshSettings(key == "ALLOW_CROSS_SPECIES")
+    end
+end
+
+local dek = require("dek_settings")
+local betterActive = false
+if dek.betterEnabled() then
+    config, betterActive = require("better_mod_manager")(config, log, refreshSetting)
+end
+dek.start("TraitTransplantation", betterActive, function(key) return config[key] end, function(key, value)
+    if config[key] == value then return end
+    config[key] = value
+    refreshSetting(key)
+end, log)
+
+RegisterHook("/Script/Engine.PlayerController:ClientRestart", function() end, function(context)
     local pc = context:get()
-    if valid(pc) then controller = pc end
+    if valid(pc) and pc:IsLocalController() then
+        controller = pc
+        lastPromptCheck = nil
+        refreshBuildCost()
+    end
 end)
 
 local hooked, hookError = pcall(RegisterHook, "/Script/Pal.PalMapObjectConcreteModelBase:OnTriggerInteract",
@@ -990,15 +1060,15 @@ if not hooked then log("interaction hook unavailable: " .. tostring(hookError)) 
 
 ExecuteInGameThread(function() pcall(runProbe) end)
 ExecuteInGameThread(selectLanguage)
+refreshBuildCost()
 
+local function tryIndicatorHook()
+    pcall(installIndicatorHook)
+    if not indicatorHooked then ExecuteInGameThreadWithDelay(2000, tryIndicatorHook) end
+end
 ExecuteInGameThread(function()
     pcall(function() LoadAsset(INDICATOR_CLASS) end)
-    pcall(installIndicatorHook)
-end)
-LoopAsync(2000, function()
-    if indicatorHooked then return true end
-    ExecuteInGameThread(function() pcall(installIndicatorHook) end)
-    return false
+    tryIndicatorHook()
 end)
 
 log("v" .. VERSION .. " loaded")
