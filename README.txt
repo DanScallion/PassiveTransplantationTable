@@ -30,7 +30,9 @@ CHANGELOG
 REQUIREMENTS
 ------------
 
-UE4SS Experimental for Palworld and a compatible PalSchema build are required.
+Both UE4SS Experimental for Palworld and a compatible PalSchema build
+are required. The table will not work without both. Install and enable them
+before installing Passive Transplantation.
 Better Mod Manager and Dek Mod Config Menu are optional.
 
 
@@ -45,36 +47,44 @@ to enable the mod and its dependencies, then restart when prompted.
 
 NEXUS ZIP WITH UE4SS FROM STEAM WORKSHOP
 
-  1. Subscribe to UE4SS Experimental for Palworld in Steam Workshop. Enable
-     it in Options > Mod Management and restart when prompted. Make sure PalSchema is
-     installed and enabled in the same UE4SS setup.
-  2. Open the ZIP and look inside Mods\NativeMods\UE4SS\Mods.
-  3. Copy the whole TraitTransplantation folder into:
+  1. Subscribe to UE4SS Experimental for Palworld and a compatible PalSchema
+     in Steam Workshop. Enable both in Options > Mod Management and restart
+     when prompted.
+  2. Unzip the Nexus archive. From Pal\Binaries\Win64\ue4ss\Mods, copy
+     TraitTransplantation into:
        <Palworld>\Mods\NativeMods\UE4SS\Mods\
+  3. Copy the archive's Pal\Binaries\Win64\ue4ss\Mods\PalSchema\mods\TraitTransplantation folder into:
+       <Palworld>\Mods\NativeMods\UE4SS\Mods\PalSchema\mods\
+  4. Restart Palworld. Keep the Workshop UE4SS and PalSchema subscriptions.
 
 NEXUS ZIP WITH MANUALLY INSTALLED UE4SS
 
-Open the ZIP and look inside Mods\NativeMods\UE4SS\Mods.
-Copy the whole TraitTransplantation folder into your active UE4SS Mods folder,
-usually:
-  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\
+  1. Install a compatible UE4SS Experimental build and PalSchema in your
+     manual UE4SS installation. Close Palworld before copying files.
+  2. Extract the ZIP and copy its Pal folder into the Palworld game
+     directory. Merge the folders when Windows asks.
+  3. Start Palworld. If your loader uses mods.txt, enable PalSchema before
+     TraitTransplantation.
 
-For either Nexus setup, also copy PalSchema\mods\TraitTransplantation from
-inside the ZIP's Mods\NativeMods\UE4SS\Mods folder into PalSchema\mods in the
-same UE4SS Mods folder. That adds the table recipe and technology unlock.
+The manual install should end up like this:
 
-You should end up with something like this:
+  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\TraitTransplantation\enabled.txt
+  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\TraitTransplantation\Scripts\main.lua
+  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\TraitTransplantation\Scripts\config.lua
+  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\PalSchema\mods\TraitTransplantation\buildings\trait_transplantation_table.json
+  <Palworld>\Pal\Binaries\Win64\ue4ss\Mods\PalSchema\mods\TraitTransplantation\raw\technology_unlock.json
 
-  ...\Mods\TraitTransplantation\enabled.txt
-  ...\Mods\TraitTransplantation\Scripts\main.lua
-  ...\Mods\TraitTransplantation\Scripts\config.lua
-  ...\Mods\PalSchema\mods\TraitTransplantation\buildings\trait_transplantation_table.json
-  ...\Mods\PalSchema\mods\TraitTransplantation\raw\technology_unlock.json
+WITH UE4SS FROM STEAM WORKSHOP
 
-Leave enabled.txt empty. That file switches the mod on. If you switch this mod
-from Workshop to Nexus, unsubscribe from its Workshop copy first. Keep your
-Workshop UE4SS subscription if you use it to run Nexus mods.
+Install and enable UE4SS Experimental and PalSchema in Mod Management.
+Copy the contents of the archive's
+Pal\Binaries\Win64\ue4ss\Mods folder into:
+  <Palworld>\Mods\NativeMods\UE4SS\Mods\
 
+Merge the PalSchema folder with the installed PalSchema folder. Leave
+enabled.txt empty. Restart Palworld after copying. If switching from the
+Workshop version of this mod, unsubscribe from that item first. Keep the
+Workshop UE4SS and PalSchema subscriptions.
 
 DEDICATED SERVER (WINDOWS)
 --------------------------
@@ -83,7 +93,7 @@ Install the client mod and its dependencies on each player's PC using one of
 the methods above. The dedicated server also needs UE4SS Experimental for
 Palworld and PalSchema. Use the same Passive Transplantation version on both.
 
-Install the files from DedicatedServer\Mods in the archive into your server's
+Install the contents of the separate DedicatedServer ZIP's Mods folder into your server's
 active UE4SS Mods folder. For a manual UE4SS install, that is usually:
   <PalServer>\Pal\Binaries\Win64\ue4ss\Mods\
 
