@@ -1,6 +1,13 @@
-Trait Transplantation Table - 1.3.0
+Trait Transplantation Table - 1.4.0
+
+Works in single-player and on Windows dedicated servers. Dedicated-server
+support is in beta.
 CHANGELOG
 ---------
+1.4.0
+- Add dedicated-server multiplayer support with server-authoritative transplant requests.
+- Apply server-controlled fees, construction costs, and side effects.
+
 1.3.0
 - Add Better Mod Manager and Dek Mod Config Menu integration.
 - Add cross-species settings and free-cost debug mode.
@@ -67,6 +74,39 @@ You should end up with something like this:
 Leave enabled.txt empty. That file switches the mod on. If you switch this mod
 from Workshop to Nexus, unsubscribe from its Workshop copy first. Keep your
 Workshop UE4SS subscription if you use it to run Nexus mods.
+
+
+DEDICATED SERVER (WINDOWS)
+--------------------------
+
+Install the client mod and its dependencies on each player's PC using one of
+the methods above. The dedicated server also needs UE4SS Experimental for
+Palworld and PalSchema. Use the same Trait Transplantation version on both.
+
+Install the files from DedicatedServer\Mods in the archive into your server's
+active UE4SS Mods folder. For a manual UE4SS install, that is usually:
+  <PalServer>\Pal\Binaries\Win64\ue4ss\Mods\
+
+In the server's mods.txt, enable PalSchema before TraitTransplantation:
+  PalSchema : 1
+  TraitTransplantation : 1
+
+Edit the server copy of TraitTransplantation\Scripts\config.lua, then start
+or restart the dedicated server. Open the table as usual in game.
+
+If building from the project files, copy Lua\TraitTransplantation to the
+server's UE4SS Mods folder. Rename its Scripts\main.lua to
+Scripts\trait_runtime.lua and copy Server\Scripts\main.lua into the same
+folder as the new main.lua. Copy PalSchema\TraitTransplantation into
+PalSchema\mods in the server's UE4SS Mods folder.
+
+The server sets the gold fee, construction materials, cross-species rule,
+and Debug Free Costs. Players see the server's costs in their build and
+transplant menus. The optional mod menus control single-player settings.
+
+The server handles the swap, charges the fee, and saves both Pals' traits.
+Multiplayer requests use Palworld's chat connection. Chat visibility with
+multiple connected players is still unverified.
 
 
 HOW TO USE

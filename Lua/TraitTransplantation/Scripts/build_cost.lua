@@ -39,8 +39,13 @@ local function visitRecipe(map, id, toString, matchKey, visit)
         end
         matched = key
         visit(row, key)
+        return true
     end)
     return matched
+end
+
+local function readWorldRecipe(map, key)
+    return unwrap(map.BuildObjectDataIdMap:Find(FName(key)))
 end
 
 return function(buildingId, readCost, log, valid, toString)
@@ -79,13 +84,13 @@ return function(buildingId, readCost, log, valid, toString)
                                 assert(hasCounts(current, before), "could not restore world recipe counts")
                             end)
                             assert(restored, "world recipe disappeared before rollback")
-                            assert(hasCounts(unwrap(map:GetById(FName(rowKey))), before),
+                            assert(hasCounts(readWorldRecipe(map, rowKey), before),
                                 "world recipe rollback read-back differs from original values")
                         end
                         writeCounts(row, counts)
                     end)
                     if key then
-                        assert(hasCounts(unwrap(map:GetById(FName(key))), counts),
+                        assert(hasCounts(readWorldRecipe(map, key), counts),
                             "world construction cost read-back differs from requested values")
                         foundWorldRecipe = true
                     end

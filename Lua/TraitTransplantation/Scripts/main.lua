@@ -1,7 +1,8 @@
+local launchMode = ...
 local config = require("config")
 local vanillaTexts = require("vanilla_texts")
 
-local VERSION = "1.3.0"
+local VERSION = "1.4.0"
 local TAG = "[TraitTransplantation] "
 
 local controller = nil
@@ -252,8 +253,9 @@ local function speciesKey(characterId)
     return string.lower(id)
 end
 
-local function speciesAllowed(recipient, donor)
-    return config.ALLOW_CROSS_SPECIES == true or speciesKey(recipient.characterId) == speciesKey(donor.characterId)
+local function speciesAllowed(recipient, donor, crossSpecies)
+    if crossSpecies == nil then crossSpecies = config.ALLOW_CROSS_SPECIES == true end
+    return crossSpecies or speciesKey(recipient.characterId) == speciesKey(donor.characterId)
 end
 
 local function guidKey(guid)
@@ -320,8 +322,8 @@ local function palboxContainer(pc)
     return nil
 end
 
-local function collectPals()
-    local pc = localController()
+local function collectPals(pc)
+    pc = pc or localController()
     if not valid(pc) then return {}, nil, nil end
     local list, seen = {}, {}
     local function add(pal)
@@ -367,8 +369,8 @@ local function validatePair(recipient, donor)
     return nil
 end
 
-local function findPatients(recipientId, donorId)
-    local list, pc, holder = collectPals()
+local function findPatients(recipientId, donorId, requestedController)
+    local list, pc, holder = collectPals(requestedController)
     local recipient, donor
     for _, pal in ipairs(list) do
         if pal.id == recipientId then recipient = pal end
@@ -527,8 +529,8 @@ end
 
 local MONEY = "Money"
 
-local function wallet()
-    local pc = localController()
+local function wallet(pc)
+    pc = pc or localController()
     if not valid(pc) then return nil, "player controller unavailable" end
     local result = {}
     local ok, err = pcall(function()
@@ -640,63 +642,65 @@ end
 
 local performSwap
 
-local function startOperation(patients)
+local function startOperation(patients, report)
+    report = report or tell
     local signatures = runProbe()
     if not signatures.removeArgs or not signatures.addArgs then
         log("transfer unavailable: supported trait functions were not found")
-        tell(t("failed_nothing_changed"))
+        report(t("failed_nothing_changed"))
         return
     end
 
     local fee = readCost("FEE_GOLD", 50000)
     if fee <= 0 then
-        performSwap(patients)
+        performSwap(patients, nil, { report = report })
         return
     end
-    local w, walletError = wallet()
+    local w, walletError = wallet(patients.controller)
     if w == nil then
         log("wallet unavailable: " .. tostring(walletError))
-        tell(t("cancelled_gold_unreadable"))
+        report(t("cancelled_gold_unreadable"))
         return
     end
     if not canCharge(w) then
-        tell(t("cancelled", t("reason_fee_requires_host")))
+        report(t("cancelled", t("reason_fee_requires_host")))
         return
     end
     local gold = goldCount(w.inventory)
     if gold == nil then
-        tell(t("cancelled_gold_unreadable"))
+        report(t("cancelled_gold_unreadable"))
         return
     end
     if gold < fee then
-        tell(t("cancelled_not_enough_gold", fee, gold))
+        report(t("cancelled_not_enough_gold", fee, gold))
         return
     end
 
     local paid, verified = collectPayment(w, fee)
     if not verified then
         local note = paid > 0 and refund(w.inventory, paid) or ""
-        tell(t("cancelled_no_fee") .. note)
+        report(t("cancelled_no_fee") .. note)
         return
     end
 
     local progress = { swapped = false }
     local ok, err = pcall(function()
-        local current, reason = findPatients(patients.recipient.id, patients.donor.id)
+        local current, reason = findPatients(patients.recipient.id, patients.donor.id, patients.controller)
         if current == nil then
-            tell(t("cancelled", reason or t("reason_party_changed")))
+            report(t("cancelled", reason or t("reason_party_changed")))
             return
         end
-        performSwap(current, progress)
+        performSwap(current, progress, { report = report })
     end)
     if not ok then
         log("finish error: " .. tostring(err))
-        tell(t(progress.swapped and "swapped_then_error" or "failed_after_payment"))
+        report(t(progress.swapped and "swapped_then_error" or "failed_after_payment"))
     end
-    if not progress.swapped then tell(refund(w.inventory, fee)) end
+    if not progress.swapped then report(refund(w.inventory, fee)) end
 end
 
-performSwap = function(patients, progress)
+performSwap = function(patients, progress, options)
+    local report = options and options.report or tell
     local recipientBefore = patients.recipient.passives
     local donorBefore = patients.donor.passives
     log("operate: recipient " .. label(patients.recipient) .. " " .. traits(recipientBefore)
@@ -705,14 +709,14 @@ performSwap = function(patients, progress)
     local okRecipient, howRecipient = writeTraits(patients.recipient, donorBefore)
     if not okRecipient then
         local restored = writeTraits(patients.recipient, recipientBefore)
-        tell(t(restored and "failed_nothing_changed" or "failed_rollback_unverified"))
+        report(t(restored and "failed_nothing_changed" or "failed_rollback_unverified"))
         return false
     end
     local okDonor, howDonor = writeTraits(patients.donor, recipientBefore)
     if not okDonor then
         local restoredRecipient = writeTraits(patients.recipient, recipientBefore)
         local restoredDonor = writeTraits(patients.donor, donorBefore)
-        tell(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
+        report(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
         return false
     end
     refreshEffects(patients)
@@ -724,21 +728,21 @@ performSwap = function(patients, progress)
             .. " | donor " .. traits(donorAfter))
         local restoredRecipient = writeTraits(patients.recipient, recipientBefore)
         local restoredDonor = writeTraits(patients.donor, donorBefore)
-        tell(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
+        report(t(restoredRecipient and restoredDonor and "failed_rolled_back" or "failed_rollback_unverified"))
         return false
     end
     if progress then progress.swapped = true end
     log(string.format("operate: done via %s/%s | recipient now %s | donor now %s",
         tostring(howRecipient), tostring(howDonor), traits(recipientAfter), traits(donorAfter)))
     local effects = ""
-    if config.SIDE_EFFECTS then
+    if config.SIDE_EFFECTS and not (options and options.skipSideEffects) then
         local okRecipientEffects = applySideEffects(patients.recipient, "recipient")
         local okDonorEffects = applySideEffects(patients.donor, "donor")
         effects = (okRecipientEffects and okDonorEffects)
             and t("side_effects_applied")
             or t("side_effects_failed")
     end
-    tell(t("complete") .. effects)
+    report(t("complete") .. effects)
     return true
 end
 
@@ -809,10 +813,27 @@ local function sortPals(list)
     return list
 end
 
+local network, activeTableId
+local function isRemote(pc)
+    local ok, authority = pcall(function() return pc:HasAuthority() end)
+    return ok and authority == false
+end
+
+local function remoteRules()
+    return network and network.rules() or nil
+end
+
+local function allowCrossSpecies()
+    if not isRemote(localController()) then return config.ALLOW_CROSS_SPECIES == true end
+    local rules = remoteRules()
+    return rules ~= nil and rules.crossSpecies
+end
+
 local function donorsFor(all, recipient)
     local list = {}
+    local crossSpecies = allowCrossSpecies()
     for _, pal in ipairs(all) do
-        if pal.id ~= recipient.id and pal.passives ~= nil and speciesAllowed(recipient, pal) then
+        if pal.id ~= recipient.id and pal.passives ~= nil and speciesAllowed(recipient, pal, crossSpecies) then
             table.insert(list, pal)
         end
     end
@@ -820,6 +841,11 @@ local function donorsFor(all, recipient)
 end
 
 local function costText()
+    if isRemote(localController()) then
+        local rules = remoteRules()
+        if not rules then return t("server_rules_pending") end
+        return t("fee_line", rules.fee > 0 and t("fee_gold", rules.fee) or t("fee_none"))
+    end
     local fee = readCost("FEE_GOLD", 50000)
     local lines = { t("fee_line", fee > 0 and t("fee_gold", fee) or t("fee_none")) }
     if config.SIDE_EFFECTS then
@@ -835,6 +861,15 @@ local function operateByIds(recipientId, donorId)
     if operationInProgress then return end
     operationInProgress = true
     local ok, err = pcall(function()
+        local pc = localController()
+        if not valid(pc) then return end
+        if isRemote(pc) then
+            if not network or not network.swap(pc, activeTableId, recipientId, donorId) then
+                tell(t("server_swap_unavailable"))
+            end
+            return
+        end
+        if not pc:HasAuthority() then return end
         local patients, reason = findPatients(recipientId, donorId)
         if patients == nil then
             tell(t("cancelled", tostring(reason)))
@@ -846,6 +881,104 @@ local function operateByIds(recipientId, donorId)
     if not ok then log("operate error: " .. tostring(err)) end
 end
 
+if launchMode == "dedicated-server" then
+    local networkModule = require("transplant_network")
+    local applyCost = require("build_cost")(config.TABLE_ID, readCost, log, valid, toString)
+    local recipeReady = false
+    local function ensureServerRecipe()
+        if not recipeReady then recipeReady = applyCost(function() return true end) end
+        return recipeReady
+    end
+    local function applyRecipe(attempts)
+        if ensureServerRecipe() then return end
+        if attempts > 0 then
+            ExecuteInGameThreadWithDelay(1000, function() applyRecipe(attempts - 1) end)
+        else
+            log("dedicated server build recipe could not be verified")
+        end
+    end
+    local function atTable(pc, instanceId)
+        if not valid(pc.Pawn) then return false end
+        local player = pc.Pawn:K2_GetActorLocation()
+        for _, model in ipairs(FindAllOf("PalMapObjectConcreteModelBase") or {}) do
+            if valid(model) and not model.bDisposed and guidKey(model:GetInstanceId()) == instanceId
+                and modelId(model) == config.TABLE_ID then
+                local actor = model:GetActor()
+                if valid(actor) and actor:HasAuthority() then
+                    local position = actor:K2_GetActorLocation()
+                    local dx, dy, dz = player.X - position.X, player.Y - position.Y, player.Z - position.Z
+                    return dx * dx + dy * dy + dz * dz <= 650 * 650
+                end
+            end
+        end
+        return false
+    end
+    networkModule.serve({
+        valid = valid,
+        log = log,
+        identity = function(pc)
+            if not valid(pc.PlayerState) then return nil end
+            return address(pc), address(pc.PlayerState)
+        end,
+        rules = function()
+            if not ensureServerRecipe() then return nil end
+            return string.format("%d %d %d %d %d", readCost("FEE_GOLD", 50000),
+                config.ALLOW_CROSS_SPECIES == true and 1 or 0, readCost("BUILD_REFINED_INGOT_COUNT", 30),
+                readCost("BUILD_HIGH_QUALITY_CLOTH_COUNT", 20), readCost("BUILD_CORROSIVE_SOLVENT_COUNT", 10))
+        end,
+        staleQuote = t("server_rules_expired"),
+        failed = t("failed_nothing_changed"),
+        transfer = function(pc, tableId, recipientId, donorId)
+            if not atTable(pc, tableId) then return t("cancelled", t("reason_server_table")) end
+            local patients, problem = findPatients(recipientId, donorId, pc)
+            if not patients then return t("cancelled", problem) end
+            if sameList(patients.recipient.passives, patients.donor.passives) then
+                return t("cancelled", t("reason_identical_traits"))
+            end
+            local messages = {}
+            startOperation(patients, function(message) messages[#messages + 1] = message end)
+            return table.concat(messages, " ")
+        end,
+    })
+    ExecuteInGameThread(function() applyRecipe(30) end)
+    log("dedicated table transport ready")
+    return
+end
+
+if launchMode == "dedicated-transfer-test" then
+    return {
+        log = log,
+        probe = runProbe,
+        transfer = function(pc)
+            if not valid(pc) or not pc:HasAuthority() then return false, "controller has no authority" end
+            local signatures = runProbe()
+            if not signatures.addArgs or not signatures.removeArgs then return false, "trait functions unavailable" end
+            local holder = partyHolder(pc)
+            if not valid(holder) then return false, "player party is not available" end
+            local recipient, donor = readPal(holder, 0), readPal(holder, 1)
+            local problem = validatePair(recipient, donor)
+            if problem then return false, problem end
+            if not recipient.id or not donor.id then return false, "missing Pal instance ID" end
+            if speciesKey(recipient.characterId) ~= speciesKey(donor.characterId) then
+                return false, "the server test requires the same species"
+            end
+            if sameList(recipient.passives, donor.passives) then return false, "the two trait lists are identical" end
+
+            local patients = { recipient = recipient, donor = donor, controller = pc, holder = holder }
+            local progress = { swapped = false }
+            local ok, changed = pcall(performSwap, patients, progress, { report = log, skipSideEffects = true })
+            if not ok and not progress.swapped then
+                local okRecipient, restoredRecipient = pcall(writeTraits, recipient, recipient.passives)
+                local okDonor, restoredDonor = pcall(writeTraits, donor, donor.passives)
+                local restored = okRecipient and restoredRecipient and okDonor and restoredDonor
+                return false, "swap raised " .. tostring(changed) .. "; rolled back=" .. tostring(restored)
+            end
+            if progress.swapped then return true, "both trait lists verified on server" end
+            return false, "trait transfer did not verify"
+        end,
+    }
+end
+
 local menu = require("menu")({
     log = log,
     valid = valid,
@@ -854,7 +987,7 @@ local menu = require("menu")({
     traits = traits,
     collect = function() return sortPals((collectPals())) end,
     donorsFor = donorsFor,
-    allowCrossSpecies = function() return config.ALLOW_CROSS_SPECIES == true end,
+    allowCrossSpecies = allowCrossSpecies,
     costText = costText,
     palFromHandle = function(handle) return readPalFromHandle(handle, "selected", nil) end,
     screenTexts = function() return screenTexts end,
@@ -910,6 +1043,7 @@ local indicatorTime = 0
 local nextIndicatorPoll = 0
 local lastPromptCheck
 local promptSeen = false
+local prefetchBuildRules
 
 local function focusedObject(canvas)
     local object = canvas["Interactive Object"]
@@ -975,7 +1109,12 @@ local function installIndicatorHook()
         indicatorTime = indicatorTime + dt
         if indicatorTime < nextIndicatorPoll then return end
         nextIndicatorPoll = indicatorTime + INDICATOR_POLL_SECONDS
-        local okRefresh, refreshError = pcall(refreshIndicator, context:get())
+        local canvas = context:get()
+        if prefetchBuildRules and not remoteRules() then
+            local okRules, rulesError = pcall(prefetchBuildRules, canvas)
+            if not okRules then log("build rule prefetch error: " .. tostring(rulesError)) end
+        end
+        local okRefresh, refreshError = pcall(refreshIndicator, canvas)
         if not okRefresh then log("prompt rename error: " .. tostring(refreshError)) end
     end)
     if not ok then
@@ -992,6 +1131,12 @@ local function onInteract(context)
     if not valid(object) then return end
     local id = modelId(object)
     if id == config.TABLE_ID then
+        local pc = localController()
+        if network and isRemote(pc) then
+            activeTableId = nil
+            pcall(function() activeTableId = guidKey(object:GetInstanceId()) end)
+            network.requestRules(pc)
+        end
         scheduleOpenMenu()
     elseif id == "OperatingTable" and (openMenuPending or menu.isWatching()) then
         openMenuPending = nil
@@ -999,7 +1144,16 @@ local function onInteract(context)
     end
 end
 
-local applyBuildCost = require("build_cost")(config.TABLE_ID, readCost, log, valid, toString)
+local SERVER_BUILD_FIELDS = {
+    BUILD_REFINED_INGOT_COUNT = "ingot",
+    BUILD_HIGH_QUALITY_CLOTH_COUNT = "cloth",
+    BUILD_CORROSIVE_SOLVENT_COUNT = "solvent",
+}
+local applyBuildCost = require("build_cost")(config.TABLE_ID, function(key, default)
+    if not isRemote(localController()) then return readCost(key, default) end
+    local rules = remoteRules()
+    return rules and rules[SERVER_BUILD_FIELDS[key]] or default
+end, log, valid, toString)
 
 local function localPawnReady()
     local pc = localController()
@@ -1027,7 +1181,41 @@ local function refreshBuildCost()
     ExecuteInGameThread(applyAfterLoad)
 end
 
+network = require("transplant_network").connect({
+    address = address,
+    log = log,
+    report = tell,
+    t = t,
+    updated = function(speciesChanged)
+        refreshBuildCost()
+        menu.refreshSettings(speciesChanged)
+    end,
+})
+
+local buildRulePrefetch
+prefetchBuildRules = function(canvas)
+    if buildRulePrefetch and (buildRulePrefetch.attempts == 3 or indicatorTime < buildRulePrefetch.retryAt) then return end
+    if not valid(canvas) then return end
+    local pc = localController()
+    if not valid(pc) or not isRemote(pc) or not valid(pc.Pawn) or not valid(pc.PlayerState) then return end
+    local owner = canvas:GetOwningPlayer()
+    local pcAddress = address(pc)
+    if pcAddress == nil or not valid(owner) or address(owner) ~= pcAddress then return end
+
+    -- Wait until the local gameplay HUD is ticking and dispatch outside its widget callback.
+    local state = buildRulePrefetch or { attempts = 0 }
+    state.retryAt = indicatorTime + 6
+    state.attempts = state.attempts + 1
+    buildRulePrefetch = state
+    ExecuteInGameThreadWithDelay(500, function()
+        if buildRulePrefetch ~= state or remoteRules() or not valid(pc) or not isRemote(pc)
+            or address(localController()) ~= pcAddress or not valid(pc.Pawn) or not valid(pc.PlayerState) then return end
+        if network.requestRules(pc) then log("requested server build costs after gameplay HUD became ready") end
+    end)
+end
+
 local function refreshSetting(key)
+    if isRemote(localController()) then return end
     if key == "DEBUG_FREE_COSTS" or key:match("^BUILD_") then refreshBuildCost() end
     if key == "ALLOW_CROSS_SPECIES" or key == "FEE_GOLD" or key == "DEBUG_FREE_COSTS" then
         menu.refreshSettings(key == "ALLOW_CROSS_SPECIES")
@@ -1050,6 +1238,9 @@ RegisterHook("/Script/Engine.PlayerController:ClientRestart", function() end, fu
     if valid(pc) and pc:IsLocalController() then
         controller = pc
         lastPromptCheck = nil
+        activeTableId = nil
+        buildRulePrefetch = nil
+        network.reset(pc)
         refreshBuildCost()
     end
 end)
