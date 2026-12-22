@@ -36,8 +36,8 @@ return {
     reason_species = "the two Pals are of different species",
     reason_fee_requires_host = "paid transfers require the local world host",
     reason_party_changed = "the party changed during payment",
-    reason_server_table = "move closer to the Trait Transplantation Table and try again",
-    reason_identical_traits = "both Pals already have the same traits",
+    reason_server_table = "move closer to the Passive Transplantation Table and try again",
+    reason_identical_traits = "both Pals already have the same passives",
 
     server_rules_pending = "Waiting for the server's transplant settings.",
     server_rules_expired = "The server's transplant quote expired. Reopen the table to try again.",

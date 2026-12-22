@@ -3,12 +3,12 @@
     "game": true,
     "vers": "1.3.0",
     "auth": "DanScallion",
-    "desc": "Settings for the Trait Transplantation Table. Better Mod Manager takes priority when it is active. In that case, change these settings in Better Mod Manager. When Dek is in charge, Save applies changes in the current session."
+    "desc": "Settings for the Passive Transplantation Table. Better Mod Manager takes priority when it is active. In that case, change these settings in Better Mod Manager. When Dek is in charge, Save applies changes in the current session."
   },
   "ALLOW_CROSS_SPECIES": {
     "type": "boolean",
     "name": "Allow Cross-Species Swaps",
-    "desc": "Allow passive trait swaps between different species.",
+    "desc": "Allow passive swaps between different species.",
     "init": false,
     "live": false
   },

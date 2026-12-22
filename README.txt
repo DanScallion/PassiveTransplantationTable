@@ -1,4 +1,4 @@
-Trait Transplantation Table - 1.4.0
+Passive Transplantation Table - 1.4.0
 
 Works in single-player and on Windows dedicated servers. Dedicated-server
 support is in beta.
@@ -39,7 +39,7 @@ INSTALL
 
 STEAM WORKSHOP
 
-Subscribe to Trait Transplantation and its required items in Steam Workshop.
+Subscribe to Passive Transplantation and its required items in Steam Workshop.
 Steam downloads them automatically. In Palworld, open Options > Mod Management
 to enable the mod and its dependencies, then restart when prompted.
 
@@ -81,7 +81,7 @@ DEDICATED SERVER (WINDOWS)
 
 Install the client mod and its dependencies on each player's PC using one of
 the methods above. The dedicated server also needs UE4SS Experimental for
-Palworld and PalSchema. Use the same Trait Transplantation version on both.
+Palworld and PalSchema. Use the same Passive Transplantation version on both.
 
 Install the files from DedicatedServer\Mods in the archive into your server's
 active UE4SS Mods folder. For a manual UE4SS install, that is usually:
@@ -104,7 +104,7 @@ The server sets the gold fee, construction materials, cross-species rule,
 and Debug Free Costs. Players see the server's costs in their build and
 transplant menus. The optional mod menus control single-player settings.
 
-The server handles the swap, charges the fee, and saves both Pals' traits.
+The server handles the swap, charges the fee, and saves both Pals' passives.
 Multiplayer requests use Palworld's chat connection. Chat visibility with
 multiple connected players is still unverified.
 
@@ -115,13 +115,13 @@ HOW TO USE
 Unlock the table through the Operating Table technology. At the table, select
 the Pal you want to keep. The donor list opens automatically. Use Change
 Recipient to pick another Pal, or Previous and Next to browse large lists.
-The operation swaps both Pals' full passive trait lists.
+The operation swaps both Pals' full passive lists.
 
 
 SETTINGS
 --------
 
-In Better Mod Manager, open Supported > Trait Transplantation Table. Changes
+In Better Mod Manager, open Supported > Passive Transplantation Table. Changes
 in that menu apply during the current session.
 
 Dek Mod Config Menu is also optional. Its settings page is created in the

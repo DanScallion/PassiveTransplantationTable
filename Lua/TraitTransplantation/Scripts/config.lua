@@ -1,7 +1,7 @@
 return {
     TABLE_ID = "MOD_TraitTransplantation_Table",
     LANGUAGE = "auto",
-    ALLOW_CROSS_SPECIES = false, -- Allow trait swaps between Pals of different species.
+    ALLOW_CROSS_SPECIES = false, -- Allow passive swaps between Pals of different species.
     SPECIES_PREFIXES_IGNORED = { "BOSS_" },
     CHAT_MESSAGES = true,
     REFRESH_AFTER_SWAP = true,

@@ -58,7 +58,7 @@ return function(config, log, onChange)
 
         local settings = library().register({
             id = "TraitTransplantation",
-            name = "Trait Transplantation Table",
+            name = "Passive Transplantation Table",
             description = "Changes apply in the current session. Enter whole numbers for prices.",
             options = options,
             onChange = function(key, value)
